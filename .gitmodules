@@ -1,0 +1,4 @@
+[submodule "third-party/MultiShootSqpMpcSolver"]
+	path = third-party/MultiShootSqpMpcSolver
+	url = https://github.com/ytwboxing/MultiShootSqpMpcSolver.git
+	branch = exp-TO

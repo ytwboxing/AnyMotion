@@ -102,6 +102,8 @@ scripts/paper.sh                                         # -> paper/build/main.p
 .venv/bin/python -m unittest discover -s tests -p "test_*.py"
 ```
 
+The optional [AnyTO HPIPM backend](anyto/STRUCTURED.md) builds with `scripts/anyto.sh build-ocp`. Run `scripts/anyto.sh compare g1/stand_jump` to compare both solvers.
+
 ## Agent Skill
 
 AnyMotion ships a reusable [Agent Skill](skills/anymotion/SKILL.md) under [`skills/anymotion/`](skills/anymotion/) so coding agents (Claude Code, Codex, Antigravity, Cursor, etc.) can author, solve, audit, export, and render brand-new whole-body trajectories from scratch using `anyto.unified` (`MotionSpec`), co-located 3D SDF apparatus primitives, and MuJoCo verification. Point your agent to `skills/anymotion/SKILL.md` (or symlink/install `skills/anymotion` into your agent's skill directory).

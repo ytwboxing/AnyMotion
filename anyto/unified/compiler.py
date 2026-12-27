@@ -520,6 +520,8 @@ def _add_contact_constraints(nlp: NLP, c: ContactSpec, cv: dict, bodies: dict[st
                 tol_r = float(c.roll_box) * float(s['L_c'])
                 anchor_end = (ip == n_phases - 1)
                 q_anc = bv['Q'][:, -1:] if anchor_end else bv['Q'][:, 0:1]
+                if anchor_end:
+                    bv["roll_anchor"] = q_anc
                 q_chk = bv['Q'][:, :-1] if anchor_end else bv['Q'][:, 1:]
                 def _hub_box(qr, qref, _fn=hp_fn, _rw=rows_w, _tr=tol_r):
                     return [(_fn(sub['Eq_op'](qr))[_rw] - _fn(sub['Eq_op'](qref))[_rw], -_tr, _tr)]
@@ -1352,6 +1354,8 @@ def compile_motion(spec: MotionSpec, *, int_intervals: dict[tuple[int, str], np.
     telemetry = dict(n_bodies=len(spec.bodies), n_phases=n_phases, n_contacts=sum(len(p.contacts) for p in spec.phases),
                      n_clearances=sum(len(p.clearances) for p in spec.phases), n_goals=sum(len(p.goals) for p in spec.phases),
                      n_custom_constraints=n_custom, nx=nlp.nx)
+    from ..structured import phase_order
+    nlp.stages = phase_order(nlp.nx, ph_list)
     return CompiledMotion(spec=spec, nlp=nlp, phases=ph_list, body_syms=bsym, inv_dyn_fns=inv_dyn_fns, telemetry=telemetry)
 
 

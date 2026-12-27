@@ -33,6 +33,8 @@ AnyTO is the base layer of AnyMotion (`anyto <- {anyflip, anytask}`). It contain
 
 ## Usage
 
+For the optional structured HPIPM backend, see [build, formulation and comparison commands](STRUCTURED.md).
+
 ```bash
 scripts/anyto.sh demo     # run the three zero-asset examples
 scripts/anyto.sh bench    # CPU benchmark suite -> outputs/anyto/bench/

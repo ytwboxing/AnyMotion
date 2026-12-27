@@ -44,6 +44,10 @@ def solve_pendulum_swingup(n: int = 24, tau_max: float = 3.5, verbose: bool = Fa
     x0[Q] = np.pi * s_n - 1.2 * np.sin(2.0 * np.pi * s_n)
     x0[Qm] = np.pi * s_m - 1.2 * np.sin(2.0 * np.pi * s_m)
     x0[T] = 2.0
+    nlp.stages = np.empty(nlp.nx, dtype=np.int32)
+    nlp.stages[T] = 0
+    for idx in (Q, V, A, Qm, Vm, Am):
+        nlp.stages[idx] = np.arange(n + 1 - idx.shape[1], n + 1)
     x_sol, meta = run_ipopt_nlp(nlp, x0, tag='pendulum', max_iter=200, verbose=verbose)
     return x_sol, meta
 

@@ -134,6 +134,8 @@ def solve_coupled_toss(verbose: bool = False):
         x0[d['T']] = 0.4
         x0[d['Ff'][2]] = (mga + (mgb if d['coupled'] else 0.0)) / SL
         x0[d['Ffm'][2]] = (mga + (mgb if d['coupled'] else 0.0)) / SL
+    from anyto.structured import sample_order
+    nlp.stages = sample_order(nlp.nx, phases)
     x_sol, meta = run_ipopt_nlp(nlp, x0, tag='coupled_toss', max_iter=300, verbose=verbose)
     return x_sol, meta, phases
 

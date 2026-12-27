@@ -100,6 +100,8 @@ def solve_hopper_jump(verbose: bool = True):
             x0[d['F'][2]] = mg / SL
             x0[d['Fm'][2]] = mg / SL
     t0 = time.perf_counter()
+    from anyto.structured import sample_order
+    nlp.stages = sample_order(nlp.nx, phases)
     x_sol, meta = run_ipopt_nlp(nlp, x0, tag='monoped', max_iter=300, verbose=verbose)
     meta['total_s'] = time.perf_counter() - t0
     return x_sol, meta, phases

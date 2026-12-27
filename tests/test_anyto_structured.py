@@ -1,0 +1,86 @@
+"""Native adapter regressions. Build with scripts/anyto.sh build-ocp first."""
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import casadi as ca
+import numpy as np
+
+from anyto.collocation import default_ipopt_opts
+from anyto.nlp import NLP
+from scripts.compare_anyto import evaluate
+
+
+LIBRARY = Path(os.getenv('ANYTO_OCP_LIB', 'outputs/anyto/exp/build/libstructured_sqp.so'))
+
+
+@unittest.skipUnless(LIBRARY.exists(), 'Optional HPIPM target is not built')
+class StructuredTests(unittest.TestCase):
+    def solve(self, nlp, x0, backend):
+        opts = default_ipopt_opts(verbose=False)
+        solver = nlp.solver(opts, backend=backend)
+        result = nlp.solve(solver, x0)
+        stats = solver.stats()
+        self.assertEqual(stats['return_status'], 'Solve_Succeeded')
+        if backend == 'hpipm':
+            self.assertGreater(stats['step_calls'], 0)
+        x = np.array(result['x']).ravel()
+        objective, violation = evaluate(nlp, x)
+        self.assertAlmostEqual(objective, float(result['f']), places=8)
+        self.assertLess(violation, 1e-7)
+        return result
+
+    def test_fixed_and_shared_variables_with_endpoint_hessian(self):
+        nlp = NLP()
+        t = nlp.var(1, lb=0.1, ub=2.)
+        q = nlp.var(1, 7)
+        u = nlp.var(1, 6)
+        nlp.bound(q[:, 0], 0., 0.)
+        nlp.bound(q[:, -1], 1., 1.)
+        nlp.stages = np.r_[0, np.arange(7), np.arange(1, 7)]
+        nlp.subject_to(lambda a, b, v, dt: [(b-a-v*dt, 0., 0.), (v*v, 0., 0.48)],
+                       [q[:, :-1], q[:, 1:], u, t])
+        nlp.minimize(lambda v, dt: v*v + 0.5*dt*dt, [u, t])
+        nlp.minimize(lambda a, b: (a + b - 0.9)**2, [q[:, 1], q[:, -2]])
+        x0 = np.r_[0.6, np.linspace(0., 1., 7), np.full(6, 0.3)]
+        with patch.dict(os.environ, ANYTO_JIT='0'):
+            ref = self.solve(nlp, x0, 'ipopt')
+            native = self.solve(nlp, x0, 'hpipm')
+        for key in ('x', 'g', 'f', 'lam_x', 'lam_g'):
+            np.testing.assert_allclose(native[key], ref[key], atol=1e-7, rtol=1e-7)
+
+    def test_no_general_constraints(self):
+        nlp = NLP()
+        q = nlp.var(3, lb=-2., ub=2.)
+        nlp.minimize(lambda x: ca.sumsqr(x - 1.), [q])
+        result = self.solve(nlp, np.zeros(3), 'hpipm')
+        np.testing.assert_allclose(result['x'], np.ones((3, 1)), atol=1e-6)
+
+    def test_short_examples(self):
+        from anyto.examples.minimal_coupled_toss import solve_coupled_toss
+        from anyto.examples.minimal_hopper import solve_hopper_jump
+        from anyto.examples.minimal_pendulum import solve_pendulum_swingup
+
+        for example in (solve_pendulum_swingup, solve_hopper_jump, solve_coupled_toss):
+            with self.subTest(example=example.__name__), patch.dict(os.environ, ANYTO_JIT='0'):
+                os.environ['ANYTO_SOLVER'] = 'ipopt'
+                x, ref = example(verbose=False)[:2]
+                os.environ['ANYTO_SOLVER'] = 'hpipm'
+                result = example(verbose=False)
+                y, actual = result[:2]
+                self.assertTrue(ref['ok'] and actual['ok'])
+                self.assertGreater(actual['ocp_stages'], 1)
+                self.assertGreater(actual['step_calls'], 0)
+                if example is solve_coupled_toss:
+                    # Both runs stop at IPOPT's acceptable tolerance. Check pose
+                    # separately from the less tightly determined accelerations.
+                    for phase in result[2]:
+                        for key in ('Qa', 'Qam', 'Qb', 'Qbm'):
+                            idx = phase[key]
+                            np.testing.assert_allclose(x[idx], y[idx], rtol=0., atol=1e-5)
+                    np.testing.assert_allclose(x, y, rtol=0., atol=2e-4)
+                else:
+                    np.testing.assert_allclose(x, y, rtol=0., atol=1e-6)
+                self.assertLess(actual['inf_pr_last'], 1e-6)
+                self.assertAlmostEqual(ref['objective'], actual['objective'], delta=1e-5)

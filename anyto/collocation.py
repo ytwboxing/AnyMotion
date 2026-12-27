@@ -122,6 +122,8 @@ def run_ipopt_nlp(nlp: NLP, x0: np.ndarray, *, tag: str = 'anyto', max_iter: int
         mu_last=float(mu_hist[-1]) if len(mu_hist) else float('nan'),
         inf_pr_last=float(pr_hist[-1]) if len(pr_hist) else float('nan'),
     )
+    if "ocp_stages" in stats:
+        meta.update({key: stats[key] for key in ("ocp_stages", "step_calls", "step_s")})
     if return_duals:
         meta['lam_x'] = np.array(res['lam_x']).ravel()
         meta['lam_g'] = np.array(res['lam_g']).ravel()

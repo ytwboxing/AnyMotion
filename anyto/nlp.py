@@ -262,7 +262,7 @@ class NLP:
         ins = [ca.vertcat(*syms)] + ([ca.vertcat(*p_syms)] if p_syms else [])
         self.blocks.append((ca.Function('cost', ins, [fun(*syms, *p_syms)]), idx, None, None, True, p_mat))
 
-    def solver(self, opts):
+    def solver(self, opts, *, backend=None):
         use_jit = _jit_enabled('1')
         jit_opt = _env('JIT_OPT', 'auto')
         n_threads = int(_env('THREADS', str(min(8, os.cpu_count() or 1))))
@@ -416,6 +416,12 @@ class NLP:
         self.lbg = np.concatenate(lbg) if lbg else np.zeros(0)
         self.ubg = np.concatenate(ubg) if ubg else np.zeros(0)
         self.block_g_slices = g_slices
+        backend = backend or _env("SOLVER", "ipopt")
+        if backend == "hpipm":
+            from .structured import StructuredSolver
+            return StructuredSolver(self, opts, x, f_val, g)
+        if backend != "ipopt":
+            raise ValueError("ANYTO_SOLVER must be ipopt or hpipm")
         return ca.nlpsol('nlp', 'ipopt', {'x': x, 'f': f_val, 'g': g}, opts)
 
     def solve(self, solver, x0, *, lam_x0=None, lam_g0=None):
