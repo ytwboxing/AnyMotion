@@ -1,4 +1,4 @@
-"""Compare both backends on the same unmodified NLP and initial point."""
+"""Compare IPOPT and native SQP with HPIPM or ADMM on the same unmodified NLP and initial point."""
 import argparse
 import json
 import os
@@ -111,7 +111,8 @@ def compare_flip(args, modes, folder):
     for mode in modes:
         os.environ['ANYTO_SOLVER'] = mode
         start = perf_counter()
-        result = solve(pb, guess, max_iter=args.max_iter, verbose=False, task_id=task)
+        result = solve(pb, guess, max_iter=args.max_iter, verbose=False, task_id=task,
+                       ipopt={'ipopt.mumps_mem_percent': 100})
         elapsed = perf_counter() - start
         if not result['ok']:
             raise RuntimeError(f"{mode} failed: {result['status']}")
@@ -125,26 +126,31 @@ def compare_flip(args, modes, folder):
         data = {f'{i}_{k}': v for i, ph in enumerate(result['phases']) for k, v in ph.items()}
         np.savez(folder / f'{mode}.npz', **data)
         solutions.append(result)
-    if len(solutions) == 2:
-        a, b = solutions
+    for b, mode in zip(solutions[1:], modes[1:]):
+        a = solutions[0]
         delta = {key: max(float(np.max(np.abs(x[key] - y[key]), initial=0.))
                           for x, y in zip(a['phases'], b['phases']))
                  for key in ('Q', 'V', 'A', 'Am', 'T', 'L', 'Lm')}
         delta.update(speedup=a['wall'] / b['wall'], objective=abs(a['objective'] - b['objective']))
-        (folder / 'delta.json').write_text(json.dumps(delta, indent=2))
-        print(json.dumps(delta, indent=2))
+        (folder / ('delta.json' if mode == 'sqp' else 'delta_admm.json')).write_text(json.dumps(delta, indent=2))
+        print(mode, json.dumps(delta, indent=2))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('task', choices=['webster', 'thomas', 'tosscatch', 'g1/stand_jump', 'l2/Q2Q_back360'])
-    parser.add_argument('--backend', choices=['ipopt', 'sqp', 'both'], default='both')
+    parser.add_argument('task', help='AnyFlip robot/id or webster, thomas, tosscatch')
+    parser.add_argument('--backend', choices=['ipopt', 'sqp', 'admm', 'both', 'all'], default='all')
     parser.add_argument('--output', type=Path, default=Path('outputs/anyto/comparison'))
     parser.add_argument('--max-iter', type=int, default=1200)
     args = parser.parse_args()
+    if '/' in args.task:
+        if args.task.count('/') != 1 or not all(k.replace('_', '').replace('-', '').isalnum() for k in args.task.split('/')):
+            parser.error('Expected robot/id')
+    elif args.task not in ('webster', 'thomas', 'tosscatch'):
+        parser.error('Unknown task')
     folder = (args.output / args.task).resolve()
     folder.mkdir(parents=True, exist_ok=True)
-    modes = ('ipopt', 'sqp') if args.backend == 'both' else (args.backend,)
+    modes = {'both': ('ipopt', 'sqp'), 'all': ('ipopt', 'sqp', 'admm')}.get(args.backend, (args.backend,))
     if '/' in args.task:
         return compare_flip(args, modes, folder)
     pb, compiled, x0 = problem(args.task)
@@ -163,22 +169,22 @@ def main():
         np.savez(folder / f'{mode}.npz', x=x, x0=x0)
         info = dict(backend=mode, status=stats['return_status'], iters=stats['iter_count'],
                     setup_s=setup, solve_s=seconds, **check(args.task, pb, compiled, x, folder))
-        if mode == 'sqp':
+        if mode in ('sqp', 'admm'):
             info.update({key: stats[key] for key in (
                 'ocp_stages', 'step_calls', 'step_s', 'inf_du', 'complementarity',
-                'explicit_qps', 'corrections', 'restorations', 'rejected')})
+                'admm_iters', 'explicit_qps', 'corrections', 'restorations', 'rejected')})
         (folder / f'{mode}.json').write_text(json.dumps(info, indent=2))
         print(json.dumps(info, indent=2), flush=True)
         if info['status'] not in ('Solve_Succeeded', 'Solved_To_Acceptable_Level'):
             raise RuntimeError(f"{mode} failed, see {folder}")
         results[mode] = (x, info)
         del solver
-    if len(results) == 2:
-        (ref, a), (candidate, b) = results.values()
+    for mode in modes[1:]:
+        (ref, a), (candidate, b) = results['ipopt'], results[mode]
         delta = compare(compiled, ref, candidate)
         delta.update(speedup=a['solve_s'] / b['solve_s'], objective=abs(a['objective'] - b['objective']))
-        (folder / 'delta.json').write_text(json.dumps(delta, indent=2))
-        print(json.dumps(delta, indent=2))
+        (folder / ('delta.json' if mode == 'sqp' else 'delta_admm.json')).write_text(json.dumps(delta, indent=2))
+        print(mode, json.dumps(delta, indent=2))
 
 
 if __name__ == '__main__':

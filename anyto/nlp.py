@@ -33,6 +33,19 @@ def _jit_enabled(default: str) -> bool:
 
 
 def _compile_block(job):
+    # Parallel benchmark processes may otherwise compile the same large
+    # derivative graph at once. Hold the lock only on cold cache misses.
+    if _env('SERIAL_JIT', '0') == '1':
+        import fcntl
+        folder = job[-1]
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / '.compile.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return _build_block(job)
+    return _build_block(job)
+
+
+def _build_block(job):
     key, f_fn, jv_fn, hv_fn, meta, cc, opt, jdir = job
     so_path, meta_path = jdir / f'blk_{key}.so', jdir / f'blk_{key}.meta.npz'
     if not (so_path.is_file() and meta_path.is_file()):
@@ -346,6 +359,12 @@ class NLP:
                     u['compiled'] = True
                     _DIFF_CACHE[k] = {kk: vv for kk, vv in u.items() if kk != 'max_N'}
 
+        self.cppad_blocks = 0
+        cppad = _env("CPPAD", "0")
+        if cppad in ("1", "fast") and (backend or _env("SOLVER", "sqp")) != "ipopt":
+            from .cppad import attach
+            self.cppad_blocks = attach(self.blocks, block_keys, uniq, fastest=cppad == "fast")
+
         x, lam_f = ca.MX.sym('x', self.nx), ca.MX.sym('lam_f')
         nrow, g, lbg, ubg, J, H, grad, f_val, pending, g_slices = 0, [], [], [], [], [], [], 0, [], []
         inst = lambda loc, idx: idx[np.asarray(loc, int)[:, None], np.arange(idx.shape[1])[None, :]]
@@ -408,11 +427,11 @@ class NLP:
         self.ubg = np.concatenate(ubg) if ubg else np.zeros(0)
         self.block_g_slices = g_slices
         backend = backend or _env("SOLVER", "sqp")
-        if backend in ("sqp", "hpipm"):
+        if backend in ("sqp", "hpipm", "admm"):
             from .structured import NativeSQP
-            return NativeSQP(self, opts, x, f_val, g)
+            return NativeSQP(self, opts, x, f_val, g, gf_mx, jg_mx, admm=backend == "admm")
         if backend != "ipopt":
-            raise ValueError("ANYTO_SOLVER must be sqp or ipopt")
+            raise ValueError("ANYTO_SOLVER must be sqp, admm or ipopt")
         cache_opts = dict(opts.get('cache', {}))
         cache_opts['nlp_grad'] = ca.Function(
             'nlp_grad', [x, p, lam_f, lam_g], [f_val, g, grad_gamma, ca.MX(0, 1)],

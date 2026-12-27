@@ -124,7 +124,7 @@ def run_nlp(nlp: NLP, x0: np.ndarray, *, tag: str = 'anyto', max_iter: int = 150
     )
     if "ocp_stages" in stats:
         meta.update({key: stats[key] for key in (
-            "backend", "ocp_stages", "step_calls", "step_s", "inf_du", "complementarity",
+            "backend", "admm_iters", "ocp_stages", "step_calls", "step_s", "inf_du", "complementarity",
             "accepted", "rejected", "explicit_qps", "corrections", "restorations")})
     if return_duals:
         meta['lam_x'] = np.array(res['lam_x']).ravel()

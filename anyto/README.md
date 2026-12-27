@@ -33,7 +33,7 @@ AnyTO is the base layer of AnyMotion (`anyto <- {anyflip, anytask}`). It contain
 
 ## Usage
 
-The default solver uses native primal-dual SQP with HPIPM. See [dependencies, formulation and comparison commands](STRUCTURED.md). Set `ANYTO_SOLVER=ipopt` to reproduce the original solver path.
+The default solver uses native primal-dual SQP with HPIPM. See [dependencies, formulation and comparison commands](STRUCTURED.md) and [the 49-task benchmark and Webster comparison](LARGE_RESULTS.md). Select `ANYTO_SOLVER=admm` to use ADMM with the same SQP driver. Set `ANYTO_SOLVER=ipopt` to reproduce the original solver path.
 
 ```bash
 scripts/anyto.sh build-ocp

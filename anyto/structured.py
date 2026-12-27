@@ -61,16 +61,20 @@ class _Report(ct.Structure):
 
 
 class NativeSQP:
-    def __init__(self, nlp, options, x, f, g):
+    def __init__(self, nlp, options, x, f, g, grad, jac, *, admm=False):
+        self.admm = admm
+        self.cppad_blocks = nlp.cppad_blocks
         root = Path(__file__).resolve().parents[1]
         path = root / 'outputs/anyto/exp/build/libstructured_sqp.so'
         library = os.environ.get('ANYTO_OCP_LIB', path)
         try:
             self.api = ct.CDLL(str(library))
-            self.solve = self.api.solve_sqp_v1
+            self.solve = self.api.solve_admm_v1 if admm else self.api.solve_sqp_v1
         except (OSError, AttributeError) as exc:
             raise RuntimeError(f'Cannot load {library}. Run scripts/anyto.sh build-ocp. {exc}') from exc
         self.solve.argtypes = [ct.POINTER(_Problem), ct.POINTER(_Report), ct.c_char_p, ct.c_size_t, ct.c_size_t]
+        if admm:
+            self.solve.argtypes += [ct.POINTER(ct.c_int)]
         self.solve.restype = ct.c_int
         # The compiler also uses these options for its explicit reference run.
         # SQP-specific overrides have priority over legacy option names.
@@ -80,18 +84,21 @@ class NativeSQP:
         native = {key: options['ipopt.' + key] for key in keys if 'ipopt.' + key in options}
         for key, value in options.items():
             if key.startswith('sqp.'):
-                if key[4:] not in (*keys, 'qp_tol', 'qp_max_iter'):
+                if key[4:] not in (*keys, 'qp_tol', 'qp_max_iter', 'proactive_repair', 'compact', 'reuse_factors',
+                                   'constr_mult_init_max', 'polish'):
                     raise ValueError(f'Unknown SQP option {key}')
                 native[key[4:]] = value
         self.options = ''.join(f'{key} {value}\n' for key, value in native.items()).encode()
         self.stages = np.ascontiguousarray(getattr(nlp, 'stages', np.zeros(nlp.nx)), dtype=np.int32)
         if self.stages.shape != (nlp.nx,) or self.stages.min() < 0 or self.stages.max() > nlp.nx:
             raise ValueError('Invalid stage assignment')
-        callbacks = nlp.callbacks
+        # The driver has already evaluated f and g at accepted iterates.
+        # Give it derivative-only kernels while retaining the public callbacks.
         self.fn = [ca.Function('value_f', [x], [f]), ca.Function('value_g', [x], [ca.densify(g)]),
-                   callbacks['grad_f'], callbacks['jac_g'], callbacks['hess_lag']]
+                   ca.Function('gradient', [x], [grad]), ca.Function('jacobian', [x], [jac]),
+                   nlp.callbacks['hess_lag']]
         self.buffers = [fn.buffer() for fn in self.fn]
-        ji, jj = self.fn[3].sparsity_out(1).get_triplet()
+        ji, jj = self.fn[3].sparsity_out(0).get_triplet()
         hj, hi = self.fn[4].sparsity_out(0).get_triplet()
         self.indices = [np.asarray(a, dtype=np.int32) for a in (ji, jj, hi, hj)]
         self.stats_data = {}
@@ -127,7 +134,7 @@ class NativeSQP:
                     if m:
                         buf.set_arg(3, memoryview(np.ctypeslib.as_array(multipliers, shape=(m,))))
                 out = np.ctypeslib.as_array(output, shape=(lengths[kind],))
-                buf.set_res(int(kind in (2, 3)), memoryview(out))
+                buf.set_res(0, memoryview(out))
                 run()
                 return int(np.isfinite(out).all())
             except BaseException as error:
@@ -136,7 +143,9 @@ class NativeSQP:
 
         problem = _Problem(n, m, lengths[3], lengths[4], *(a.ctypes.data for a in arrays), evaluate)
         report = _Report()
-        status = self.solve(ct.byref(problem), ct.byref(report), self.options, ct.sizeof(problem), ct.sizeof(report))
+        inner = ct.c_int()
+        extra = [ct.byref(inner)] if self.admm else []
+        status = self.solve(ct.byref(problem), ct.byref(report), self.options, ct.sizeof(problem), ct.sizeof(report), *extra)
         if status == -1002:
             raise RuntimeError("SQP ABI mismatch. Rebuild with scripts/anyto.sh build-ocp.")
         if errors:
@@ -145,7 +154,8 @@ class NativeSQP:
             raise RuntimeError(f'Native OCP solver failed with status {status}')
         names = {0: 'Solve_Succeeded', 1: 'Solved_To_Acceptable_Level', -1: 'Maximum_Iterations_Exceeded',
                  -2: 'SQP_Step_Rejected', -3: 'Error_In_Step_Computation'}
-        self.stats_data = dict(backend='sqp', return_status=names.get(status, f'Exit_{status}'), iter_count=report.iterations,
+        self.stats_data = dict(cppad_blocks=self.cppad_blocks, backend='admm' if self.admm else 'sqp', admm_iters=inner.value,
+                               return_status=names.get(status, f'Exit_{status}'), iter_count=report.iterations,
                                iterations=dict(mu=[report.mu], inf_pr=[report.primal], inf_du=[report.dual]),
                                inf_du=report.dual, complementarity=report.complementarity,
                                accepted=report.accepted, rejected=report.rejected,

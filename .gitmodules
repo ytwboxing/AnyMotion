@@ -2,3 +2,7 @@
 	path = third-party/MultiShootSqpMpcSolver
 	url = https://github.com/ytwboxing/MultiShootSqpMpcSolver.git
 	branch = exp-TO
+[submodule "third-party/CppAD_Interface"]
+	path = third-party/CppAD_Interface
+	url = https://github.com/ytwboxing/CppAD_Interface.git
+	branch = exp-TO
