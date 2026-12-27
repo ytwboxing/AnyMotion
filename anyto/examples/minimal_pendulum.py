@@ -1,7 +1,7 @@
 """Standalone AnyTO example: torque-limited inverted pendulum swing-up in ~45 lines with zero external assets."""
 import casadi as ca
 import numpy as np
-from anyto import NLP, add_hs_defects, jerk_sq, run_ipopt_nlp
+from anyto import NLP, add_hs_defects, jerk_sq, run_nlp
 
 
 def solve_pendulum_swingup(n: int = 24, tau_max: float = 3.5, verbose: bool = False):
@@ -48,7 +48,7 @@ def solve_pendulum_swingup(n: int = 24, tau_max: float = 3.5, verbose: bool = Fa
     nlp.stages[T] = 0
     for idx in (Q, V, A, Qm, Vm, Am):
         nlp.stages[idx] = np.arange(n + 1 - idx.shape[1], n + 1)
-    x_sol, meta = run_ipopt_nlp(nlp, x0, tag='pendulum', max_iter=200, verbose=verbose)
+    x_sol, meta = run_nlp(nlp, x0, tag='pendulum', max_iter=200, verbose=verbose)
     return x_sol, meta
 
 

@@ -13,7 +13,7 @@ from .audit import (
 )
 from .collocation import (
     add_hs_defects, alloc_body_vars, ballistic_flight_guess, default_ipopt_opts,
-    run_ipopt_nlp, sample_coupled_250hz, sample_multiphase_250hz,
+    run_ipopt_nlp, run_nlp, sample_coupled_250hz, sample_multiphase_250hz,
 )
 from .dynamics import BodyInertia, FrameSpec, G, JointSpec, RigidBodyTree
 from .ik import set_joints, solve_pose_ik
@@ -37,7 +37,7 @@ __all__ = [
     'default_ipopt_opts', 'dense_check', 'eval_hermite_batch', 'eval_hermite_interval', 'eval_quad', 'export_to_packet', 'fd_vel_acc',
     'friction_cone_3d', 'friction_pyramid', 'geom_distance_jacobian', 'huber_jerk', 'interp_q', 'jerk_sq', 'mirror_sym_cost', 'mjcf_spheres',
     'mujoco_penetration_scan', 'np_box_dist', 'np_capsule_dist', 'np_cylinder_dist', 'poly', 'pyramid_cone_viol',
-    'q_to_mj', 'quad', 'quat_dist_sq', 'quat_err', 'quat_mul_xyzw', 'refine_trajectory_mj', 'run_ipopt_nlp', 'ry_quat', 'ry_rz_quat', 'rz_ry_quat',
+    'q_to_mj', 'quad', 'quat_dist_sq', 'quat_err', 'quat_mul_xyzw', 'refine_trajectory_mj', 'run_ipopt_nlp', 'run_nlp', 'ry_quat', 'ry_rz_quat', 'rz_ry_quat',
     'sample_coupled_250hz', 'sample_multiphase_250hz', 'set_joints',
     'solve_pose_ik', 'sx_box_dist', 'sx_capsule_dist', 'sx_cylinder_dist', 'sx_ks_min', 'tree_collision_pairs',
 ]

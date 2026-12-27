@@ -71,6 +71,13 @@ def check(task, pb, compiled, x, folder):
     info = dict(objective=objective, max_violation=violation)
     if task == 'webster':
         info['audit'] = audit_webster(pb, unpack_motion(compiled, x), folder)
+        # Keep the raw audit. Even a nanosecond beyond a phase duration
+        # bound can change the contact mode at a 250 Hz sample.
+        nlp = compiled.nlp
+        projected = np.clip(x, np.concatenate(nlp.lbx), np.concatenate(nlp.ubx))
+        if not np.array_equal(projected, x):
+            info['projection_max'] = float(np.max(np.abs(projected - x)))
+            info['projected_audit'] = audit_webster(pb, unpack_motion(compiled, projected), folder)
     return info
 
 
@@ -131,13 +138,13 @@ def compare_flip(args, modes, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('task', choices=['webster', 'thomas', 'tosscatch', 'g1/stand_jump', 'l2/Q2Q_back360'])
-    parser.add_argument('--backend', choices=['ipopt', 'hpipm', 'both'], default='both')
+    parser.add_argument('--backend', choices=['ipopt', 'sqp', 'both'], default='both')
     parser.add_argument('--output', type=Path, default=Path('outputs/anyto/comparison'))
     parser.add_argument('--max-iter', type=int, default=1200)
     args = parser.parse_args()
     folder = (args.output / args.task).resolve()
     folder.mkdir(parents=True, exist_ok=True)
-    modes = ('ipopt', 'hpipm') if args.backend == 'both' else (args.backend,)
+    modes = ('ipopt', 'sqp') if args.backend == 'both' else (args.backend,)
     if '/' in args.task:
         return compare_flip(args, modes, folder)
     pb, compiled, x0 = problem(args.task)
@@ -156,8 +163,10 @@ def main():
         np.savez(folder / f'{mode}.npz', x=x, x0=x0)
         info = dict(backend=mode, status=stats['return_status'], iters=stats['iter_count'],
                     setup_s=setup, solve_s=seconds, **check(args.task, pb, compiled, x, folder))
-        if mode == 'hpipm':
-            info.update({key: stats[key] for key in ('ocp_stages', 'step_calls', 'step_s')})
+        if mode == 'sqp':
+            info.update({key: stats[key] for key in (
+                'ocp_stages', 'step_calls', 'step_s', 'inf_du', 'complementarity',
+                'explicit_qps', 'corrections', 'restorations', 'rejected')})
         (folder / f'{mode}.json').write_text(json.dumps(info, indent=2))
         print(json.dumps(info, indent=2), flush=True)
         if info['status'] not in ('Solve_Succeeded', 'Solved_To_Acceptable_Level'):

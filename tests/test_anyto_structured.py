@@ -15,7 +15,7 @@ from scripts.compare_anyto import evaluate
 LIBRARY = Path(os.getenv('ANYTO_OCP_LIB', 'outputs/anyto/exp/build/libstructured_sqp.so'))
 
 
-@unittest.skipUnless(LIBRARY.exists(), 'Optional HPIPM target is not built')
+@unittest.skipUnless(LIBRARY.exists(), 'Run scripts/anyto.sh build-ocp first')
 class StructuredTests(unittest.TestCase):
     def solve(self, nlp, x0, backend):
         opts = default_ipopt_opts(verbose=False)
@@ -30,6 +30,30 @@ class StructuredTests(unittest.TestCase):
         self.assertAlmostEqual(objective, float(result['f']), places=8)
         self.assertLess(violation, 1e-7)
         return result
+
+    def test_default_runs_native_qp_without_nlpsol(self):
+        nlp = NLP()
+        x = nlp.var(1, 3, lb=0., ub=4.)
+        nlp.stages = np.arange(3)
+        nlp.minimize(lambda a: (a - 3)**2, [x])
+        nlp.subject_to(lambda a, b, c: [(a+b+c, -np.inf, 3.), (a-b, 0., 0.)],
+                       [x[:, i] for i in range(3)])
+        with patch.dict(os.environ, ANYTO_JIT='0'), patch.object(ca, 'nlpsol', side_effect=AssertionError):
+            os.environ.pop('ANYTO_SOLVER', None)
+            solver = nlp.solver({'sqp.qp_tol': 1e-10, 'sqp.qp_max_iter': 8})
+            result = nlp.solve(solver, np.full(3, .15))
+            stats = solver.stats()
+            self.assertEqual(stats['backend'], 'sqp')
+            self.assertEqual(stats['return_status'], 'Solve_Succeeded')
+            self.assertGreater(stats['explicit_qps'], 0)
+            self.assertLess(max(stats['iterations']['inf_pr'][-1], stats['inf_du'], stats['complementarity']), 1e-6)
+            np.testing.assert_allclose(result['x'], np.ones((3, 1)), atol=1e-7, rtol=0.)
+            np.testing.assert_allclose(result['lam_g'], [[4.], [0.]], atol=1e-6, rtol=0.)
+
+            limited = nlp.solver({'sqp.max_iter': 0})
+            nlp.solve(limited, np.full(3, 2.))
+            self.assertEqual(limited.stats()['return_status'], 'Maximum_Iterations_Exceeded')
+            self.assertEqual(limited.stats()['step_calls'], 0)
 
     def test_fixed_and_shared_variables_with_endpoint_hessian(self):
         nlp = NLP()
@@ -73,8 +97,7 @@ class StructuredTests(unittest.TestCase):
                 self.assertGreater(actual['ocp_stages'], 1)
                 self.assertGreater(actual['step_calls'], 0)
                 if example is solve_coupled_toss:
-                    # Both runs stop at IPOPT's acceptable tolerance. Check pose
-                    # separately from the less tightly determined accelerations.
+                    # Check pose separately from the less tightly determined accelerations.
                     for phase in result[2]:
                         for key in ('Qa', 'Qam', 'Qb', 'Qbm'):
                             idx = phase[key]

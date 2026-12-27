@@ -5,22 +5,19 @@ cd "$ROOT"
 cmd="${1:-help}"
 shift || true
 build=outputs/anyto/exp/build
-if [[ "$cmd" == build-ocp || "$cmd" == compare || "${ANYTO_SOLVER:-}" == hpipm ]]; then
-  if [[ -z "${PY:-}" && -f "$build/python-path" ]]; then
-    read -r configured_python < "$build/python-path"
-    if [[ -x "$configured_python" ]]; then PY="$configured_python"; fi
-  fi
-  if [[ -z "${PY:-}" && ! -x .venv/bin/python ]]; then PY=python3; fi
-  export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-  export OMP_WAIT_POLICY="${OMP_WAIT_POLICY:-PASSIVE}"
+if [[ -z "${PY:-}" && -f "$build/python-path" ]]; then
+  read -r configured_python < "$build/python-path"
+  if [[ -x "$configured_python" ]]; then PY="$configured_python"; fi
 fi
+if [[ -z "${PY:-}" && ! -x .venv/bin/python ]]; then PY=python3; fi
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export OMP_WAIT_POLICY="${OMP_WAIT_POLICY:-PASSIVE}"
 PY="${PY:-.venv/bin/python}"
 
 case "$cmd" in
   build-ocp)
     src=third-party/MultiShootSqpMpcSolver/offline
-    prefix="${IPOPT_PREFIX:-$("$PY" -c 'import sys; print(sys.prefix)')}"
-    cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix" "$@"
+    cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release "$@"
     cmake --build "$build" --parallel "${JOBS:-4}"
     ctest --test-dir "$build" --output-on-failure
     "$PY" -c 'import sys; print(sys.executable)' > "$build/python-path"

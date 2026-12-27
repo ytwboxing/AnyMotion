@@ -2,7 +2,7 @@
 import time
 import casadi as ca
 import numpy as np
-from anyto import G, NLP, RigidBodyTree, SA, SL, SV, add_hs_defects, friction_pyramid, run_ipopt_nlp
+from anyto import G, NLP, RigidBodyTree, SA, SL, SV, add_hs_defects, friction_pyramid, run_nlp
 
 HOPPER_MJCF = """<mujoco model="monoped">
   <compiler angle="radian" autolimits="true"/>
@@ -102,7 +102,7 @@ def solve_hopper_jump(verbose: bool = True):
     t0 = time.perf_counter()
     from anyto.structured import sample_order
     nlp.stages = sample_order(nlp.nx, phases)
-    x_sol, meta = run_ipopt_nlp(nlp, x0, tag='monoped', max_iter=300, verbose=verbose)
+    x_sol, meta = run_nlp(nlp, x0, tag='monoped', max_iter=300, verbose=verbose)
     meta['total_s'] = time.perf_counter() - t0
     return x_sol, meta, phases
 

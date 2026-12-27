@@ -12,7 +12,7 @@ AnyTO is the base layer of AnyMotion (`anyto <- {anyflip, anytask}`). It contain
 |---|---|
 | **Unified Compiler** | `anyto.unified`: typed `MotionSpec` IR (`BodySpec`, `PhaseSpec` with phase-interpolated `q_nom_override`, 5 `ContactSpec` kinds with `roll_box`-scoped wheel braking, `ClearanceSpec` with `at='all'`, 14 goal primitives including DoF-normalized `PostureHint`, pure-axis `SpinGoal`, and selective-axis `RefTrackGoal`), frozen gentle Froude-nondimensionalized `DimensionlessCostCfg()` (including interior base-residual penalty `w_res_int`), automatic impact-impulse inference, exact sagittal mirror subspace projection (`1.77–1.97×` fewer variables), `n_custom_constraints = 0` across all 504 tasks |
 | **Dynamics & Lie Math** | Symbolic Featherstone RNEA, 10-param spatial-inertia CRBA (`7,601` ops on G1), FK, LWA Jacobians, $O(N)$ single-pass `joint_momentum_fn`, base-pose-invariant local-FK `selfcol_fn` on CasADi SX; fourth-order body-frame $\mathrm{SO}(3)$ Magnus integration ($O(h^4)$ global, $O(h^5)$ local); exact wheel and rounded-hand contact-patch rolling moment (`p_hub - r_w e_z`); recursive SHA-256 MJCF sphere-cache fingerprinting & sagittal inertia symmetrization |
-| **Transcription** | Multi-phase and coupled multi-body Hermite--Simpson collocation, 4-node interior envelopes `INT_NODES = (1/6, 2/6, 4/6, 5/6)` with Froude-scaled `R_int` bounds, coarse-only airborne Newtonian `ballistic_cost`, single-body `<= 4`-phase adaptive interior enforcement (strict `ClearanceSpec.at` honoring + component-sparse `> 5 mm` inter-knot clearance tunneling promoted at exact Hermite quarter-knots `fq ∈ {0.25, 0.75}` with Froude-degree-0 elastic-L1/L2 slacks `3000/60000` initialized feasible via `eval_hermite_batch`, `>=25%` full-grid promotion under `two_stage=True`, violation-adaptive Stage-2/3 warm barriers vs. fresh duals when violation `>0.35`, full IPOPT iterative refinement, and wide-barrier `mu_init=1.0` cold-start recovery), 2-point Gauss--Legendre `RING_NODES` contact-velocity damping, inscribed 3D friction pyramids, unilateral tethers, Newton's-third-law coupling |
+| **Transcription** | Multi-phase and coupled multi-body Hermite--Simpson collocation, 4-node interior envelopes `INT_NODES = (1/6, 2/6, 4/6, 5/6)` with Froude-scaled `R_int` bounds, coarse-only airborne Newtonian `ballistic_cost`, single-body `<= 4`-phase adaptive interior enforcement (strict `ClearanceSpec.at` honoring + component-sparse `> 5 mm` inter-knot clearance tunneling promoted at exact Hermite quarter-knots `fq ∈ {0.25, 0.75}` with Froude-degree-0 elastic-L1/L2 slacks `3000/60000` initialized feasible via `eval_hermite_batch`, `>=25%` full-grid promotion under `two_stage=True`, violation-adaptive Stage-2/3 warm barriers vs. fresh duals when violation `>0.35`, iterative refinement, and wide-barrier `mu_init=1.0` cold-start recovery), 2-point Gauss--Legendre `RING_NODES` contact-velocity damping, inscribed 3D friction pyramids, unilateral tethers, Newton's-third-law coupling |
 | **Geometry** | Provably conservative smooth box / capsule / cylinder SDFs (`0 <= d_exact - d_eps <= sqrt(eps)`), shifted KS soft-min, reachability-pruned local-FK sphere-chain self-collision, gimbal-collapsed `_body_tree_hops` (`min_link_len = 0.045 m`) non-adjacent `tree_collision_pairs`, Stage-1.5 `mj_geomDistance` witness-point refiner (`refine.py`) |
 | **NLP & Audit** | Parametric block-deduplicated CasADi AD (`NLP.params`, merged Simpson stage costs, `v5` auto-JIT default with `-march=native` and `ANYTO_JIT=0` SX VM opt-out), vectorized `eval_hermite_batch` + `jit_batch` C kernels for 250 Hz physics, kinematic-tree/visual/contact/provenance audits (`audit.py`) |
 
@@ -25,7 +25,7 @@ AnyTO is the base layer of AnyMotion (`anyto <- {anyflip, anytask}`). It contain
 | `dynamics.py` | `RigidBodyTree`: MJCF parsing, SX FK / Jacobians / RNEA / CRBA, numeric FK and CoM, Lie integration |
 | `robot.py` | `Robot`, `load_robot_spec`: JSON spec with recursive `"extends"`, limits, PD gains, end effectors, stances, collision, `symbolic()` |
 | `nlp.py` | `NLP`, `jit_fn`, `jit_batch`: parametric block compiler (`NLP.params`), derivative cache (`_CACHE_VER='v5'`), `-march=native` C codegen (`blk_*.so` & `bf_*.so`) in `outputs/anyto/cache/` |
-| `collocation.py` | Phase allocation, Hermite--Simpson defects, IPOPT runner, vectorized `sample_coupled_250hz` |
+| `collocation.py` | Phase allocation, Hermite--Simpson defects, SQP and IPOPT dispatch, vectorized `sample_coupled_250hz` |
 | `math.py` | Fourth-order Magnus `poly` & `eval_hermite_batch`, `eval_quad`, quaternion helpers, conservative SDFs, friction cones, Huber jerk |
 | `audit.py`, `refine.py`, `ik.py`, `viz.py` | Vectorized 250 Hz `dense_check`, packet export, kinematic-tree/visual/contact/provenance audits, Stage-1.5 `mj_geomDistance` witness-point refiner (inspired by [`roto`](https://github.com/qiayuanl/roto)), pose IK, MuJoCo XML and studio media helpers |
 | `examples/` | Zero-asset `minimal_pendulum`, `minimal_hopper` (2-DoF monoped jump), `minimal_coupled_toss` (two bodies, Newton's 3rd law) |
@@ -33,9 +33,10 @@ AnyTO is the base layer of AnyMotion (`anyto <- {anyflip, anytask}`). It contain
 
 ## Usage
 
-For the optional structured HPIPM backend, see [build, formulation and comparison commands](STRUCTURED.md).
+The default solver uses native primal-dual SQP with HPIPM. See [dependencies, formulation and comparison commands](STRUCTURED.md). Set `ANYTO_SOLVER=ipopt` to reproduce the original solver path.
 
 ```bash
+scripts/anyto.sh build-ocp
 scripts/anyto.sh demo     # run the three zero-asset examples
 scripts/anyto.sh bench    # CPU benchmark suite -> outputs/anyto/bench/
 scripts/anyto.sh test     # SymPy invariant proofs

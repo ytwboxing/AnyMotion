@@ -61,7 +61,7 @@ The dependency graph is strictly one-way: `anyto <- {anyflip, anytask}`. `anyto`
 
 | Package | Scope | Headline results | Benchmarks | Paper |
 |---|---|---|---|---|
-| **[`anyto/`](anyto/README.md)** | Unified symbolic $\mathbb{R}^3 \times \mathrm{SO}(3)$ TO compiler (`MotionSpec` + frozen `DimensionlessCostCfg()`), 4th-order Magnus, adaptive interior, parametric `v5` auto-JIT, smooth SDFs, IPOPT | Compiles all `504 / 504` tasks with `n_custom_constraints = 0`; batched C RNEA in `1.03 µs`/call and 10-param CRBA in `1.07 µs`/call (G1); vectorized hot paths (`sample_coupled_250hz` `36.7–45.7×`, `export` `26.2–28.4×`, `dense_check` `9.6×`); `28` SymPy proofs, `33` Hypothesis suites & bilateral canary tests (`168` tests) | [`anyto/BENCHMARK.md`](anyto/BENCHMARK.md) | [`paper/main.tex`](paper/main.tex) (Sec. 3) |
+| **[`anyto/`](anyto/README.md)** | Unified symbolic $\mathbb{R}^3 \times \mathrm{SO}(3)$ TO compiler (`MotionSpec` + frozen `DimensionlessCostCfg()`), 4th-order Magnus, adaptive interior, parametric `v5` auto-JIT, smooth SDFs, native SQP with HPIPM | Compiles all `504 / 504` tasks with `n_custom_constraints = 0`; batched C RNEA in `1.03 µs`/call and 10-param CRBA in `1.07 µs`/call (G1); vectorized hot paths (`sample_coupled_250hz` `36.7–45.7×`, `export` `26.2–28.4×`, `dense_check` `9.6×`); `28` SymPy proofs, `33` Hypothesis suites & bilateral canary tests (`168` tests) | [`anyto/BENCHMARK.md`](anyto/BENCHMARK.md) | [`paper/main.tex`](paper/main.tex) (Sec. 3) |
 | **[`anyflip/`](anyflip/README.md)** | Flat-ground acrobatics on 8 robots (quadrupeds, wheeled quadrupeds, bipeds, humanoid) | **`489 / 489` (`100.0%`)** cold-start `Solve_Succeeded` in `8.9 CPU-h` (`64.7 min` wall-clock on 12 workers, `2.12×` CPU speedup; **`468 / 489` = `95.7%`** strict quality gate; zero PMSM `>1.05` violations; **`489 / 489` = `100%`** exported); Stage-2 from-scratch BlinkMimic 2 with 4-quadrant PMSM clipping & gimbal-collapsed self-collision: **`481 / 489` (`98.4%`)** GPU / **`480 / 489` (`98.2%`)** pure CPU FP32 ONNX strict (**`486 / 489` = `99.4%`** agreement; `5/8` robots at `100%` GPU & CPU; `4.25 GPU-h`; `97.8%` at `5 ms` delay, `98.0%` at `20 ms`, `96.9%` at `25 ms` OOD, `94.5%` elliptic, `87.7%` strict / `96.7%` completed under 7-axis combined stress across `7,824` rollouts) | [`anyflip/BENCHMARK.md`](anyflip/BENCHMARK.md) | [`paper/main.tex`](paper/main.tex) (Sec. 4) |
 | **[`anytask/`](anytask/README.md)** | 6 parkour, 6 apparatus, 3 coupled multi-body tasks + BlinkMimic 2 3D-arena WM BPTT | **`15 / 15` (`100%`)** cold-start TO converged (`13` `Solve_Succeeded` + `2` `Solved_To_Acceptable_Level` on `trapeze` & `vault` seg. 2, `8.6 h` total CPU, all `15` audited at 250 Hz & visually verified, up to `58 DoF`, solved 3-$\mu$ sweep); `15 / 15` from-scratch BlinkMimic 2 policies in `10.60 GPU-h` under 4-quadrant PMSM clipping, gimbal-collapsed self-collision, RMS-weighted kinematic pivot ID, native implicit `mjEQ_CONNECT` bilateral grips & generic `prop_latches`: **`14 / 15`** GPU / **`13 / 15`** CPU FP32 ONNX at `100%` (`vault`, `twinbar`, and 58-DoF `trapeze` [`90.6%` DR] all `100%`), **`103 / 135` (`76.3%`)** 9-axis CPU DR, **`12 / 15`** elliptic & **`12 / 15`** 7-axis combined | [`anytask/BENCHMARK.md`](anytask/BENCHMARK.md) | [`paper/main.tex`](paper/main.tex) (Sec. 5) |
 
@@ -78,6 +78,7 @@ scripts/fetch_web_vendor.sh   # three.js / mujoco-wasm / onnxruntime-web into we
 
 ```bash
 # 1. AnyTO: zero-asset examples and the CPU benchmark suite
+scripts/anyto.sh build-ocp                               # once per checkout, see anyto/STRUCTURED.md
 scripts/anyto.sh demo                                    # pendulum swing-up, monoped jump, coupled toss
 scripts/anyto.sh bench                                   # -> outputs/anyto/bench/
 
@@ -102,7 +103,7 @@ scripts/paper.sh                                         # -> paper/build/main.p
 .venv/bin/python -m unittest discover -s tests -p "test_*.py"
 ```
 
-The optional [AnyTO HPIPM backend](anyto/STRUCTURED.md) builds with `scripts/anyto.sh build-ocp`. Run `scripts/anyto.sh compare g1/stand_jump` to compare both solvers.
+The default [AnyTO solver](anyto/STRUCTURED.md) uses native SQP and HPIPM. Initialize the required submodules before building. Run `scripts/anyto.sh compare g1/stand_jump` for a comparison with the original IPOPT backend.
 
 ## Agent Skill
 
@@ -136,7 +137,8 @@ All generated files go under `outputs/` (git-ignored), including the C-JIT cache
 AnyMotion builds on and draws inspiration from the following open-source projects and research works:
 
 - **Stage-1 Dynamics, Optimization & Geometry Audit:**
-  - [CasADi](https://github.com/casadi/casadi) & [IPOPT](https://github.com/coin-or/Ipopt) — symbolic automatic differentiation and sparse interior-point NLP solver powering `anyto`.
+  - [CasADi](https://github.com/casadi/casadi) & [IPOPT](https://github.com/coin-or/Ipopt) — symbolic differentiation and the reference NLP solver.
+  - [HPIPM](https://github.com/giaf/hpipm) & [BLASFEO](https://github.com/giaf/blasfeo) — the OCP QP backend for native SQP.
   - [Pinocchio](https://github.com/stack-of-tasks/pinocchio) — rigid-body dynamics reference, external Stage-1 benchmark baseline, and 10-parameter spatial-inertia CRBA inspiration.
   - [roto](https://github.com/qiayuanl/roto) (Qiayuan Liao) — whole-trajectory MuJoCo SQP collision refinement and kinematic-tree / visual-mesh / contact / provenance audit inspiration for `anyto/refine.py` and `anyto/audit.py`.
   - [SymPy](https://github.com/sympy/sympy) & [Hypothesis](https://github.com/HypothesisWorks/hypothesis) — machine-checked algebraic invariant proofs and property-based testing.

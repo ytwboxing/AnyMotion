@@ -404,6 +404,15 @@ class NLP:
             grad_f=ca.Function('nlp_grad_f', [x, p], [f_val, gf_mx], ['x', 'p'], ['f', 'grad_f_x']),
             hess_lag=ca.Function('nlp_hess_l', [x, p, lam_f, lam_g], [hl_mx], ['x', 'p', 'lam_f', 'lam_g'], ['triu_hess_gamma_x_x']),
         )
+        self.lbg = np.concatenate(lbg) if lbg else np.zeros(0)
+        self.ubg = np.concatenate(ubg) if ubg else np.zeros(0)
+        self.block_g_slices = g_slices
+        backend = backend or _env("SOLVER", "sqp")
+        if backend in ("sqp", "hpipm"):
+            from .structured import NativeSQP
+            return NativeSQP(self, opts, x, f_val, g)
+        if backend != "ipopt":
+            raise ValueError("ANYTO_SOLVER must be sqp or ipopt")
         cache_opts = dict(opts.get('cache', {}))
         cache_opts['nlp_grad'] = ca.Function(
             'nlp_grad', [x, p, lam_f, lam_g], [f_val, g, grad_gamma, ca.MX(0, 1)],
@@ -413,15 +422,6 @@ class NLP:
         env_ls = _env('LINEAR_SOLVER', '')
         if env_ls and 'ipopt.linear_solver' not in opts:
             opts['ipopt.linear_solver'] = env_ls
-        self.lbg = np.concatenate(lbg) if lbg else np.zeros(0)
-        self.ubg = np.concatenate(ubg) if ubg else np.zeros(0)
-        self.block_g_slices = g_slices
-        backend = backend or _env("SOLVER", "ipopt")
-        if backend == "hpipm":
-            from .structured import StructuredSolver
-            return StructuredSolver(self, opts, x, f_val, g)
-        if backend != "ipopt":
-            raise ValueError("ANYTO_SOLVER must be ipopt or hpipm")
         return ca.nlpsol('nlp', 'ipopt', {'x': x, 'f': f_val, 'g': g}, opts)
 
     def solve(self, solver, x0, *, lam_x0=None, lam_g0=None):

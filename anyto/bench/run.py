@@ -40,7 +40,7 @@ def _probe_linear_solvers() -> list[dict]:
         try:
             _, meta, _ = _run_with_env(
                 lambda: solve_hopper_jump(verbose=False),
-                {'ANYTO_JIT': '1', 'ANYTO_LINEAR_SOLVER': ls},
+                {'ANYTO_JIT': '1', 'ANYTO_LINEAR_SOLVER': ls, 'ANYTO_SOLVER': 'ipopt'},
             )
             out.append(dict(
                 solver=ls, available=True, ok=bool(meta['ok']),

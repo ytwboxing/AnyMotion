@@ -1,10 +1,10 @@
-# Structured HPIPM backend for AnyTO
+# Native SQP for AnyTO
 
-The default remains CasADi/IPOPT. Set `ANYTO_SOLVER=hpipm` to use the new trajectory backend anywhere that calls `NLP.solver`, including the unified compiler, warm starts and adaptive solves. Individual calls can use `nlp.solver(opts, backend='hpipm')`.
+`NLP.solver(opts)` defaults to the C++ solver in `third-party/MultiShootSqpMpcSolver/offline`. CasADi evaluates the original objective, constraints, sparse Jacobian and exact Lagrangian Hessian. The C++ driver owns the outer iteration, multiplier updates, filter line search, second-order corrections, regularization, restoration and termination. HPIPM solves the structured quadratic subproblems. There is no IPOPT dependency in the shared library and no solver fallback. The original CasADi/IPOPT path remains available via `ANYTO_SOLVER=ipopt` or `backend='ipopt'` for comparison.
 
 ## Build
 
-Use a Python environment with the AnyMotion dependencies, CasADi, and a compatible double-precision IPOPT installation with 32-bit indices and C++ development headers. The adapter uses the IPOPT C++ algorithm API. The tested environment has Python 3.10, CasADi 3.7.0, IPOPT 3.14.17, MuJoCo 3.3.4, Eigen 3.4, OpenBLAS/LAPACK, OpenMP, CMake and a C++17 compiler. Use LP64 LAPACK. When Python and IPOPT are in separate prefixes, set `IPOPT_PREFIX` to the latter. Keep both backends on the same IPOPT build.
+Use the AnyMotion Python environment, CMake 3.18+, a C++17 compiler, Eigen 3.4, LP64 BLAS/LAPACK and OpenMP. Build on the target CPU.
 
 ```bash
 # From the AnyMotion checkout, initialize only the required submodules.
@@ -16,19 +16,40 @@ git -C "$sqp/ThirdLib/HpipmOcpQp" submodule update --init blasfeo hpipm
 export PY="$(command -v python)"
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE
 scripts/anyto.sh build-ocp
-ANYTO_SOLVER=hpipm scripts/anyto.sh demo
-ANYTO_SOLVER=hpipm ANYTO_JIT=0 "$PY" -m unittest -v tests.test_anyto_structured tests.test_unified_to
+scripts/anyto.sh demo
+ANYTO_JIT=0 "$PY" -m unittest -v tests.test_anyto_structured tests.test_unified_to
 ```
 
-The build copies upstream HPIPM and BLASFEO into the build directory to contain generated headers. The ADMM submodule is unnecessary. Set `ANYTO_OCP_LIB` to load an alternative build of `libstructured_sqp.so`. The standalone `ocp_step` library and KKT test can be built from `$sqp/offline` with `-DBUILD_IPOPT_ADAPTER=OFF`. The adapter is required for the AnyTO Python interface.
+The build copies HPIPM and BLASFEO to the build directory to contain generated headers. Set `ANYTO_OCP_LIB` to load another build. The standalone library exports `solve_sqp_v1` from `offline/sqp.hpp`. Its inputs are bounds, stage labels, sparse indices, primal and dual initial guesses and five numeric callbacks. The Python binding checks the ABI version and passes the structure sizes. Restart long-lived Python processes after rebuilding.
 
-## Solver boundary
+## Solver interface
 
-AnyTO constructs the same objective, variable bounds, constraints, exact Jacobian and Lagrangian Hessian for both paths. The structured path retains IPOPT's nonlinear interior-point iteration, scaling, filter, restoration, regularization and convergence checks. A custom augmented-system solver sends the reduced quadratic problem to HPIPM's classical Riccati routine. This is a primal-dual Newton step at the current barrier parameter. It does not run a second interior-point loop inside each iteration. Neither MUMPS nor ADMM supplies an alternative step on failure.
+```python
+solver = nlp.solver({"sqp.max_iter": 500, "sqp.tol": 1e-6}, backend="sqp")
+result = nlp.solve(solver, x0)
+print(solver.stats())
+```
 
-The independent C++ entry point is `structured::Step` in `offline/step.hpp`. Supply one stage label per free variable and sparse triplets with a fixed pattern for each instance. For a manual AnyTO NLP, use a one-dimensional integer array `nlp.stages` in original flat order. Without labels, all variables start at the same stage and the speed advantage can disappear. A new compiler variable needs a label in `phase_order`. The labels affect cost of elimination, never the value of a variable.
+The unified compiler and examples set stage labels. For a custom NLP, assign a one-dimensional integer array to `nlp.stages` in original flat order. Without labels the variables occupy one stage, which can be expensive. Register new compiler variable types in `phase_order`. Use `sqp.warm_start_init_point="yes"` with `lam_x0` and `lam_g0` for dual initialization. Legacy `hpipm` selects the same native solver. The existing `default_ipopt_opts` and `run_ipopt_nlp` names are retained for callers. SQP reads common stopping, barrier, verbosity and warm-start options from that dictionary. Explicit `sqp.*` options take precedence. IPOPT linear solver settings have no effect on native SQP.
 
-## Exact transcription
+## Quadratic subproblem
+
+For an iterate $x$, let $H$ be the Lagrangian Hessian, $c$ the equality residual, and $g$ the two-sided constraints including identity rows for boxes. The SQP model with primal shift $\delta$ is
+
+$$
+\begin{aligned}
+\min_p \quad & \nabla f(x)^T p + \tfrac12 p^T(H+\delta I)p \\
+\text{subject to}\quad & E p=-c(x), \qquad l-g(x) \le Jp \le u-g(x).
+\end{aligned}
+$$
+
+The solver uses inexact primal-dual SQP. On early iterations it eliminates the bound multiplier directions of one interior-point step algebraically. HPIPM applies the Riccati recursion to this reduced problem. Both sides of every finite bound contribute to the step. Near convergence, unregularized subproblems can pass all sides explicitly to HPIPM and take up to `sqp.qp_max_iter` IPM iterations (default 4). A positive `sqp.qp_tol` enables this earlier and sets the target for the complementarity remainder. The outer filter tests the resulting direction against the nonlinear functions. A singular equality system or negative curvature triggers regularization. Restoration requires a decrease in the nonlinear feasibility residual.
+
+The solver uses a small numerical interior for finite bounds and eliminates fixed variables when the equality count permits. It projects the returned point onto the original variable bounds, then recomputes the objective, constraint violation, stationarity and complementarity in the original coordinates. `Solved_To_Acceptable_Level` uses separate tolerances. Set `sqp.acceptable_iter=0` to require strict convergence. Inspect the status before using a result.
+
+`step_calls` counts attempted directions including retries and corrections. `explicit_qps` counts the subset with explicit inequalities. These are different from outer iterations and from inner IPM iterations. `step_s` measures time in the QP layer.
+
+## Exact OCP transformation
 
 Let $p$ be the primal direction, $s$ the slack direction and $y,z$ the multiplier directions. With equality and inequality Jacobians $E,J$ and diagonal barrier or regularization terms $D$, the step solves
 
@@ -70,18 +91,18 @@ scripts/anyto.sh compare webster --max-iter 500
 
 The two AnyFlip cases use the ordinary multi-stage solve and the 250 Hz audit. The AnyTask commands (`webster`, `thomas`, `tosscatch`) compare a single full compiled NLP with its original initial guess. They bypass task-specific restarts and report setup separately. The MUMPS memory reserve is set to 100 percent for the raw comparison. The tolerances, initialization and compiled model are shared. The script evaluates every original symbolic block and variable bound independently. Webster also runs its existing 250 Hz audit. Continuous-time checks can expose between-knot issues even for two matching, converged discrete solutions.
 
-Results go to `outputs/anyto/comparison/<task>/` as JSON and NPZ files. The speed ratio is baseline solve time divided by structured solve time. Use `--backend ipopt` or `--backend hpipm` for one run. Use the same CPU affinity, JIT settings and thread count for comparisons. Small dense problems and strongly coupled distant constraints may see little benefit. Nonconvex problems can follow different iterations or converge to different solutions. Check both residuals and trajectory differences.
+Results go to `outputs/anyto/comparison/<task>/`. Each backend writes JSON and NPZ files. When both run, `delta.json` contains maximum absolute differences and the ratio of solve times. For Webster, the raw audit is always retained. If an optimizer returns a value outside a box, a second audit also evaluates the bound-projected point. This matters when a phase boundary coincides with a sample.
 
 ## Local validation
 
-Single-run observations on an Intel i9-14900HX with JIT disabled and single-threaded BLAS. Times exclude solver construction. The two AnyFlip runs used the same CPU set in sequence. The full Webster runs had different background loads and the baseline's CPU affinity changed early in the run. Its ratio is indicative. These are local checks, not a general performance guarantee.
+Local measurements on an Intel i9-14900HX with JIT disabled and single-threaded BLAS. Times exclude setup. The AnyFlip pairs ran sequentially on the same CPU set. Webster reused a stored IPOPT/MUMPS solve with the identical model and initial vector. CPU affinity changed early in the baseline run, and background load varied. These timings are indicative.
 
-| Task | IPOPT/MUMPS | Structured HPIPM | Ratio | Iterations, baseline / structured | Max absolute Q difference |
+| Task | IPOPT/MUMPS | Native SQP | Speedup | Iterations (IPOPT / SQP) | Max absolute Q difference |
 |---|---:|---:|---:|---:|---:|
-| G1 stand jump | 13.73 s | 9.21 s | 1.49× | 78 / 78 | 4.67e-15 |
-| L2 backflip | 4.00 s | 2.65 s | 1.51× | 62 / 62 | 2.85e-13 |
-| G1 Webster | 924.03 s | 297.73 s | 3.10× | 212 / 325 | 1.46e-10 |
+| G1 stand jump | 12.48 s | 8.69 s | 1.44× | 78 / 78 | 1.22e-12 |
+| L2 backflip | 3.80 s | 1.75 s | 2.18× | 62 / 46 | 1.74e-9 |
+| G1 Webster | 924.03 s | 245.32 s | 3.77× | 212 / 284 | 1.23e-8 |
 
-Webster had 14,796 original decision variables. The initial vectors matched exactly. The final objective difference was 1.50e-12 or less, the largest absolute difference across the flat decisions was 2.23e-9 or less, and the independently recomputed maximum violation was 5.67e-9 on both paths. Both 570-sample audits measured about 5.04 mm of MuJoCo environment penetration and a peak base wrench residual of 0.291 body weights. Those discrepancies remain in the original discretization. Neither backend guarantees continuous-time feasibility.
+Webster used 14,796 decision variables and 63,590 constraints. An earlier 250.42 s native run returned the identical decision vector. Of 637 direction attempts in the measured run, two used the explicit multi-iteration IPM path. The remaining attempts used the reduced Riccati path. The absolute objective difference was 1.13e-8. Maximum original constraint violations were 5.67e-9 for IPOPT and 1.67e-8 for SQP. Across the 570 dense samples the maximum absolute configuration difference was below 1e-7. The original IPOPT duration exceeded the 0.88 s upper bound by 5.67 ns, changing the contact mode at one sample. Raw MuJoCo floor penetration peaked at 5.04 mm for IPOPT and 6.72 mm for SQP. After projection both peaked at 6.72 mm. Both trajectories also had a peak dense base wrench residual of about 0.291 body weights. Discrete feasibility does not guarantee continuous feasibility.
 
-The small coupled toss example was slower on the structured path. Both solvers stopped at the original acceptable tolerance after 84 iterations. The largest pose difference was below 7e-6 and the largest acceleration difference was about 1.4e-4. The original overconstrained-NLP warning from CasADi remains visible.
+The small hopper and coupled toss examples were slower with SQP in local JIT runs. Both solvers reached the configured acceptable tolerances on these cases. The regression tests compare the original variables and the coupled toss poses separately. These samples do not establish convergence or speedup for the full task registry.

@@ -1,7 +1,7 @@
 """Standalone AnyTO example: coupled 2-body throw-and-catch with exact Newton's 3rd-law action-reaction (zero assets)."""
 import casadi as ca
 import numpy as np
-from anyto import G, NLP, RigidBodyTree, SA, SL, SV, add_hs_defects, friction_pyramid, run_ipopt_nlp
+from anyto import G, NLP, RigidBodyTree, SA, SL, SV, add_hs_defects, friction_pyramid, run_nlp
 
 THROWER_MJCF = """<mujoco model="thrower">
   <compiler angle="radian" autolimits="true"/>
@@ -136,7 +136,7 @@ def solve_coupled_toss(verbose: bool = False):
         x0[d['Ffm'][2]] = (mga + (mgb if d['coupled'] else 0.0)) / SL
     from anyto.structured import sample_order
     nlp.stages = sample_order(nlp.nx, phases)
-    x_sol, meta = run_ipopt_nlp(nlp, x0, tag='coupled_toss', max_iter=300, verbose=verbose)
+    x_sol, meta = run_nlp(nlp, x0, tag='coupled_toss', max_iter=300, verbose=verbose)
     return x_sol, meta, phases
 
 

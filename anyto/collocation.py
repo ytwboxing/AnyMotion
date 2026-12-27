@@ -94,10 +94,10 @@ def default_ipopt_opts(max_iter: int = 1500, tol: float = 1e-6, verbose: bool = 
     }
 
 
-def run_ipopt_nlp(nlp: NLP, x0: np.ndarray, *, tag: str = 'anyto', max_iter: int = 1500, tol: float = 1e-6,
-                  verbose: bool = True, ipopt: dict | None = None, clip_box: bool = False,
-                  lam_x0: np.ndarray | None = None, lam_g0: np.ndarray | None = None,
-                  return_duals: bool = False, solver=None) -> tuple[np.ndarray, dict]:
+def run_nlp(nlp: NLP, x0: np.ndarray, *, tag: str = 'anyto', max_iter: int = 1500, tol: float = 1e-6,
+            verbose: bool = True, ipopt: dict | None = None, clip_box: bool = False,
+            lam_x0: np.ndarray | None = None, lam_g0: np.ndarray | None = None,
+            return_duals: bool = False, solver=None) -> tuple[np.ndarray, dict]:
     if clip_box:
         lbx_all, ubx_all = np.concatenate(nlp.lbx), np.concatenate(nlp.ubx)
         free = np.isfinite(lbx_all) & np.isfinite(ubx_all) & ((ubx_all - lbx_all) > 4e-2)
@@ -123,11 +123,17 @@ def run_ipopt_nlp(nlp: NLP, x0: np.ndarray, *, tag: str = 'anyto', max_iter: int
         inf_pr_last=float(pr_hist[-1]) if len(pr_hist) else float('nan'),
     )
     if "ocp_stages" in stats:
-        meta.update({key: stats[key] for key in ("ocp_stages", "step_calls", "step_s")})
+        meta.update({key: stats[key] for key in (
+            "backend", "ocp_stages", "step_calls", "step_s", "inf_du", "complementarity",
+            "accepted", "rejected", "explicit_qps", "corrections", "restorations")})
     if return_duals:
         meta['lam_x'] = np.array(res['lam_x']).ravel()
         meta['lam_g'] = np.array(res['lam_g']).ravel()
     return np.array(res['x']).ravel(), meta
+
+
+# Public compatibility for clients of the original collocation module.
+run_ipopt_nlp = run_nlp
 
 
 def sample_coupled_250hz(sol: list[dict], body_specs: list[tuple], dt: float = 1.0 / 250.0, *,

@@ -13,7 +13,7 @@ from typing import Any
 import casadi as ca
 import numpy as np
 
-from anyto.collocation import alloc_body_vars, default_ipopt_opts, run_ipopt_nlp
+from anyto.collocation import alloc_body_vars, default_ipopt_opts, run_nlp
 from anyto.dynamics import G, _quat_to_mat_sx
 from anyto.math import (
     INF, RING_NODES, cone, eval_hermite_batch, fd_vel_acc, friction_pyramid, huber_jerk, jerk_sq, mirror_sym_cost,
@@ -1368,7 +1368,7 @@ def _expand_ee_mir_force(ee_mir: dict[str, Any], f_r: np.ndarray) -> np.ndarray:
 
 
 def unpack_motion(compiled: CompiledMotion, x: np.ndarray) -> list[dict[str, Any]]:
-    """Unpack flat IPOPT solution vector into per-phase, per-body, and per-contact physical arrays."""
+    """Unpack flat NLP solution vector into per-phase, per-body, and per-contact physical arrays."""
     out = []
     for d in compiled.phases:
         p = d['p']
@@ -1515,7 +1515,7 @@ def ref_track_guess(spec: MotionSpec, Q_refs: dict[str, list[np.ndarray]], phase
 
 
 def preflight_check(compiled: CompiledMotion, guess: list[dict[str, Any]], *, verbose: bool = True) -> list[str]:
-    """Fast (<1 s) pre-solve sanity check: flags oversized interior grids and infeasible StateFix knots before IPOPT."""
+    """Fast (<1 s) pre-solve sanity check: flags oversized interior grids and infeasible StateFix knots before solving."""
     spec, warns = compiled.spec, []
     total_n = sum(p.n for p in spec.phases)
     max_ni = max((len(spec.cost.int_nodes if p.int_nodes is None else p.int_nodes) for p in spec.phases), default=0)
@@ -1743,7 +1743,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                  two_stage: bool = False, adaptive_int: bool = True,
                  stage1_max_iter: int | None = None, stage2_max_iter: int | None = None,
                  preflight: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Solve a CompiledMotion with IPOPT (optionally via primal-dual warm-started two-stage or adaptive interior refinement)."""
+    """Solve a compiled motion with optional two-stage warm starts or adaptive interior refinement."""
     warns = preflight_check(compiled, guess, verbose=verbose) if preflight else []
     spec = compiled.spec
     has_int = any((spec.cost.int_nodes if p.int_nodes is None else p.int_nodes) for p in spec.phases)
@@ -1764,9 +1764,9 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
         c1 = compile_motion(spec1)
         default_s1 = 600 if c1.nlp.nx >= 12000 else 200
         s1_cap = stage1_max_iter if stage1_max_iter is not None else min(max_iter, default_s1)
-        x1, m1 = run_ipopt_nlp(c1.nlp, pack_initial_guess(c1, guess), tag=f'unified:{spec.name}:s1',
-                               max_iter=s1_cap, tol=max(tol, 1e-5), verbose=verbose,
-                               ipopt=ipopt, clip_box=clip_box, return_duals=True)
+        x1, m1 = run_nlp(c1.nlp, pack_initial_guess(c1, guess), tag=f'unified:{spec.name}:s1',
+                         max_iter=s1_cap, tol=max(tol, 1e-5), verbose=verbose,
+                         ipopt=ipopt, clip_box=clip_box, return_duals=True)
         # Barrier-homotopy rescue: if tight default mu_init=0.1 traps Stage 1 in restoration local infeasibility,
         # retry once from the initial guess with larger interior barrier mu_init=1.0.
         s1_rescued = False
@@ -1776,9 +1776,9 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
             s1_rescued = True
             s1_retry_iters += m1['iters']
             s1_retry_cap = min(max_iter, max(s1_cap, 1000))
-            x1r, m1r = run_ipopt_nlp(c1.nlp, pack_initial_guess(c1, guess), tag=f'unified:{spec.name}:s1_mu1',
-                                     max_iter=s1_retry_cap, tol=max(tol, 1e-5), verbose=verbose,
-                                     ipopt={**(ipopt or {}), 'ipopt.mu_init': 1.0}, clip_box=clip_box, return_duals=True)
+            x1r, m1r = run_nlp(c1.nlp, pack_initial_guess(c1, guess), tag=f'unified:{spec.name}:s1_mu1',
+                               max_iter=s1_retry_cap, tol=max(tol, 1e-5), verbose=verbose,
+                               ipopt={**(ipopt or {}), 'ipopt.mu_init': 1.0}, clip_box=clip_box, return_duals=True)
             m1r['wall_s'] += m1['wall_s']
             m1r['setup_s'] += m1['setup_s']
             m1r['iters'] += m1['iters']
@@ -1795,9 +1795,9 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                 'ipopt.warm_start_bound_push': 1e-6, 'ipopt.warm_start_mult_bound_push': 1e-6,
                 'ipopt.warm_start_slack_bound_push': 1e-6, 'ipopt.mu_init': mu_c,
             }
-            x1, m1b = run_ipopt_nlp(c1.nlp, x1, tag=f'unified:{spec.name}:s1b',
-                                    max_iter=s1_ext, tol=tol, verbose=verbose, ipopt=c1_extra,
-                                    clip_box=False, lam_x0=m1['lam_x'], lam_g0=m1['lam_g'], return_duals=True)
+            x1, m1b = run_nlp(c1.nlp, x1, tag=f'unified:{spec.name}:s1b',
+                              max_iter=s1_ext, tol=tol, verbose=verbose, ipopt=c1_extra,
+                              clip_box=False, lam_x0=m1['lam_x'], lam_g0=m1['lam_g'], return_duals=True)
             m1b['wall_s'] += m1['wall_s']
             m1b['setup_s'] += m1['setup_s']
             m1b['iters'] += m1['iters']
@@ -1813,14 +1813,14 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
             active_clr: dict[tuple[int, int], tuple[np.ndarray, np.ndarray | None]] = {}
             if m1['ok'] and clr_viol and max_clr_viol > 0.04:
                 # Deep inter-knot clearance tunneling (> 4 cm): warm-start elastic quarter-chord Stage 1 from
-                # converged sol1 (S_clr initialized -> inf_pr ~ 0 at iter 0) with fresh duals so IPOPT slides
+                # converged sol1 (S_clr initialized -> inf_pr ~ 0 at iter 0) with fresh duals so the solver slides
                 # smoothly out of tunneling homotopies without restoration traps.
                 s1_clr = {k: (np.unique(ivs), None if comps is None else np.unique(comps)) for k, (ivs, comps) in clr_viol.items()}
                 c1c = compile_motion(spec, int_intervals={}, clr_intervals=s1_clr)
                 x1c_0, _, _ = _map_primal_dual(c1, x1, m1['lam_x'], m1['lam_g'], c1c, sol1)
-                x1c, m1c = run_ipopt_nlp(c1c.nlp, x1c_0, tag=f'unified:{spec.name}:s1_clr',
-                                         max_iter=min(stage1_max_iter or max_iter, 700), tol=max(tol, 1e-5),
-                                         verbose=verbose, ipopt=ipopt, clip_box=False, return_duals=True)
+                x1c, m1c = run_nlp(c1c.nlp, x1c_0, tag=f'unified:{spec.name}:s1_clr',
+                                   max_iter=min(stage1_max_iter or max_iter, 700), tol=max(tol, 1e-5),
+                                   verbose=verbose, ipopt=ipopt, clip_box=False, return_duals=True)
                 m1c['wall_s'] += m1['wall_s']
                 m1c['setup_s'] += m1['setup_s']
                 m1c['iters'] += m1['iters']
@@ -1854,7 +1854,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                                     iv_v = ks_v[ks_v < p_v.n] if cl_v.knot_slice is not None else np.arange(p_v.n)
                                     active_clr[(ip_v, icl_v)] = (iv_v, None)
                 # Defer auto-promoted 'mid'/'both' clearance tunneling rows to Stage 3 when Stage-2 already
-                # faces a large dynamics violation (> 0.35), so IPOPT resolves dynamics feasibility first.
+                # faces a large dynamics violation (> 0.35), so the solver resolves dynamics feasibility first.
                 dyn_jump = any(len(v) > 0 for v in viol.values()) and max_viol > 0.35
                 for (ip_v, icl_v), (ivs, comps) in clr_viol.items():
                     if dyn_jump and comps is not None:
@@ -1892,11 +1892,11 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                     x2_0, lx2_0, lg2_0 = _map_primal_dual(c1, x1, m1['lam_x'], m1['lam_g'], c2, sol1)
                 else:
                     x2_0, lx2_0, lg2_0 = pack_initial_guess(c2, guess), None, None
-                x2, m2 = run_ipopt_nlp(c2.nlp, x2_0, tag=f'unified:{spec.name}:s2',
-                                       max_iter=s2_budget, tol=tol, verbose=verbose,
-                                       ipopt=s2_extra, clip_box=(not use_s1_init),
-                                       lam_x0=(lx2_0 if use_warm else None), lam_g0=(lg2_0 if use_warm else None),
-                                       return_duals=True, solver=s2_solver)
+                x2, m2 = run_nlp(c2.nlp, x2_0, tag=f'unified:{spec.name}:s2',
+                                 max_iter=s2_budget, tol=tol, verbose=verbose,
+                                 ipopt=s2_extra, clip_box=(not use_s1_init),
+                                 lam_x0=(lx2_0 if use_warm else None), lam_g0=(lg2_0 if use_warm else None),
+                                 return_duals=True, solver=s2_solver)
                 # Universal local-minimum escape: if warm-started Stage 2 converged to an exploded ringing
                 # objective (>4x Stage 1 and >160), try one clean cold start and keep the lower objective.
                 if (use_s1_init and m2['ok'] and m2['objective'] > 160.0
@@ -1904,10 +1904,10 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                     s2e_budget = max(1, (stage2_max_iter or max_iter) - (m1['iters'] - s1_retry_iters) - m2['iters'])
                     if s2e_budget >= 250:
                         x2_cold = pack_initial_guess(c2, guess)
-                        x2e, m2e = run_ipopt_nlp(c2.nlp, x2_cold, tag=f'unified:{spec.name}:s2_escape',
-                                                 max_iter=s2e_budget, tol=tol, verbose=verbose,
-                                                 ipopt=dict(ipopt or {}), clip_box=clip_box,
-                                                 return_duals=True, solver=None)
+                        x2e, m2e = run_nlp(c2.nlp, x2_cold, tag=f'unified:{spec.name}:s2_escape',
+                                           max_iter=s2e_budget, tol=tol, verbose=verbose,
+                                           ipopt=dict(ipopt or {}), clip_box=clip_box,
+                                           return_duals=True, solver=None)
                         m2['wall_s'] += m2e['wall_s']
                         m2['setup_s'] += m2e['setup_s']
                         m2['iters'] += m2e['iters']
@@ -1928,11 +1928,11 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                             'ipopt.warm_start_slack_bound_push': 1e-6,
                             'ipopt.mu_init': mu_c2,
                         }
-                        x2r, m2r = run_ipopt_nlp(c2.nlp, x2, tag=f'unified:{spec.name}:s2_cont',
-                                                 max_iter=s2r_budget, tol=tol, verbose=verbose,
-                                                 ipopt=cont_opts, clip_box=False,
-                                                 lam_x0=m2['lam_x'], lam_g0=m2['lam_g'],
-                                                 return_duals=True, solver=None)
+                        x2r, m2r = run_nlp(c2.nlp, x2, tag=f'unified:{spec.name}:s2_cont',
+                                           max_iter=s2r_budget, tol=tol, verbose=verbose,
+                                           ipopt=cont_opts, clip_box=False,
+                                           lam_x0=m2['lam_x'], lam_g0=m2['lam_g'],
+                                           return_duals=True, solver=None)
                         m2r['wall_s'] += m2['wall_s']
                         m2r['setup_s'] += m2['setup_s']
                         m2r['iters'] += m2['iters']
@@ -1941,10 +1941,10 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                     elif s2r_budget >= 200:
                         x2_cold = pack_initial_guess(c2, guess)
                         cold_opts = {**(ipopt or {}), 'ipopt.mu_init': 1.0}
-                        x2r, m2r = run_ipopt_nlp(c2.nlp, x2_cold, tag=f'unified:{spec.name}:s2_cold',
-                                                 max_iter=s2r_budget, tol=tol, verbose=verbose,
-                                                 ipopt=cold_opts, clip_box=clip_box,
-                                                 return_duals=True, solver=None)
+                        x2r, m2r = run_nlp(c2.nlp, x2_cold, tag=f'unified:{spec.name}:s2_cold',
+                                           max_iter=s2r_budget, tol=tol, verbose=verbose,
+                                           ipopt=cold_opts, clip_box=clip_box,
+                                           return_duals=True, solver=None)
                         m2r['wall_s'] += m2['wall_s']
                         m2r['setup_s'] += m2['setup_s']
                         m2r['iters'] += m2['iters']
@@ -2012,12 +2012,12 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                     s3_solver = c3.nlp.solver(s3_opts)
                     x3_0, lx3_0, lg3_0 = _map_primal_dual(c_cur, x_cur, m_cur['lam_x'], m_cur['lam_g'], c3, sol_cur)
                     s3_tag = f'unified:{spec.name}:s{3 + _vpass}'
-                    x3, m3 = run_ipopt_nlp(c3.nlp, x3_0, tag=s3_tag,
-                                           max_iter=s3_budget, tol=tol, verbose=verbose,
-                                           ipopt=s3_extra, clip_box=False,
-                                           lam_x0=(lx3_0 if use_warm3 else None),
-                                           lam_g0=(lg3_0 if use_warm3 else None),
-                                           return_duals=True, solver=s3_solver)
+                    x3, m3 = run_nlp(c3.nlp, x3_0, tag=s3_tag,
+                                     max_iter=s3_budget, tol=tol, verbose=verbose,
+                                     ipopt=s3_extra, clip_box=False,
+                                     lam_x0=(lx3_0 if use_warm3 else None),
+                                     lam_g0=(lg3_0 if use_warm3 else None),
+                                     return_duals=True, solver=s3_solver)
                     if not m3['ok']:
                         s3r_budget = max(1, s3_total - m3['iters'])
                         has_act_iv = any(len(v) > 0 for v in active_iv.values())
@@ -2033,11 +2033,11 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                                 'ipopt.warm_start_slack_bound_push': 1e-6,
                                 'ipopt.mu_init': mu_c3,
                             }
-                            x3r, m3r = run_ipopt_nlp(c3.nlp, x3, tag=f'{s3_tag}_cont',
-                                                     max_iter=s3r_budget, tol=tol, verbose=verbose,
-                                                     ipopt=cont3_opts, clip_box=False,
-                                                     lam_x0=m3['lam_x'], lam_g0=m3['lam_g'],
-                                                     return_duals=True, solver=None)
+                            x3r, m3r = run_nlp(c3.nlp, x3, tag=f'{s3_tag}_cont',
+                                               max_iter=s3r_budget, tol=tol, verbose=verbose,
+                                               ipopt=cont3_opts, clip_box=False,
+                                               lam_x0=m3['lam_x'], lam_g0=m3['lam_g'],
+                                               return_duals=True, solver=None)
                             m3r['wall_s'] += m3['wall_s']
                             m3r['setup_s'] += m3['setup_s']
                             m3r['iters'] += m3['iters']
@@ -2045,7 +2045,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                                 x3, m3 = x3r, m3r
                         elif new_clr and has_act_iv and (s3r_budget >= 200 or max_viol_v > 0.04):
                             # Two-stage cold active-set restart: first solve with active clearances ONLY
-                            # (omitting interior RNEA rows so IPOPT escapes deep inter-knot tunneling fast),
+                            # (omitting interior RNEA rows so the solver escapes deep inter-knot tunneling fast),
                             # then warm-start full c3 (interior dynamics + active clearances) from that basin.
                             s3_s1_cap = max(stage1_max_iter or max_iter, 800)
                             c3_s1 = compile_motion(spec, int_intervals={}, clr_intervals=active_clr)
@@ -2055,10 +2055,10 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                             else:
                                 x3_s1_0, _, _ = _map_primal_dual(c_cur, x_cur, m_cur['lam_x'], m_cur['lam_g'], c3_s1, sol_cur)
                                 cold_opts = {**(ipopt or {}), 'ipopt.mu_init': 1.0}
-                            x3_s1, m3_s1 = run_ipopt_nlp(c3_s1.nlp, x3_s1_0,
-                                                         tag=f'{s3_tag}_cold_s1', max_iter=s3_s1_cap,
-                                                         tol=max(tol, 1e-5), verbose=verbose,
-                                                         ipopt=cold_opts, clip_box=True, return_duals=True)
+                            x3_s1, m3_s1 = run_nlp(c3_s1.nlp, x3_s1_0,
+                                                   tag=f'{s3_tag}_cold_s1', max_iter=s3_s1_cap,
+                                                   tol=max(tol, 1e-5), verbose=verbose,
+                                                   ipopt=cold_opts, clip_box=True, return_duals=True)
                             if m3_s1['ok']:
                                 sol3_s1 = unpack_motion(c3_s1, x3_s1)
                                 viol_31, _, max_viol_31, _ = _audit_intervals_fast(compiled, sol3_s1)
@@ -2086,12 +2086,12 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                                 s3_s2_cap = max(500, (stage2_max_iter or max_iter) - m3_s1['iters'])
                                 w31_solver = c3_tgt.nlp.solver(default_ipopt_opts(max_iter=s3_s2_cap, tol=tol, verbose=verbose, extra=w31_extra))
                                 x3_w0, lx3_w0, lg3_w0 = _map_primal_dual(c3_s1, x3_s1, m3_s1['lam_x'], m3_s1['lam_g'], c3_tgt, sol3_s1)
-                                x3r, m3r = run_ipopt_nlp(c3_tgt.nlp, x3_w0, tag=f'{s3_tag}_cold_s2',
-                                                         max_iter=s3_s2_cap, tol=tol, verbose=verbose,
-                                                         ipopt=w31_extra, clip_box=False,
-                                                         lam_x0=(lx3_w0 if use_w31 else None),
-                                                         lam_g0=(lg3_w0 if use_w31 else None),
-                                                         return_duals=True, solver=w31_solver)
+                                x3r, m3r = run_nlp(c3_tgt.nlp, x3_w0, tag=f'{s3_tag}_cold_s2',
+                                                   max_iter=s3_s2_cap, tol=tol, verbose=verbose,
+                                                   ipopt=w31_extra, clip_box=False,
+                                                   lam_x0=(lx3_w0 if use_w31 else None),
+                                                   lam_g0=(lg3_w0 if use_w31 else None),
+                                                   return_duals=True, solver=w31_solver)
                                 m3r['wall_s'] += m3['wall_s'] + m3_s1['wall_s']
                                 m3r['setup_s'] += m3['setup_s'] + m3_s1['setup_s']
                                 m3r['iters'] += m3['iters'] + m3_s1['iters']
@@ -2104,10 +2104,10 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                         elif s3r_budget >= 200:
                             x3_cold = pack_initial_guess(c3, guess)
                             cold_opts = {**(ipopt or {}), 'ipopt.mu_init': 1.0}
-                            x3r, m3r = run_ipopt_nlp(c3.nlp, x3_cold, tag=f'{s3_tag}_cold',
-                                                     max_iter=s3r_budget, tol=tol, verbose=verbose,
-                                                     ipopt=cold_opts, clip_box=clip_box,
-                                                     return_duals=True, solver=None)
+                            x3r, m3r = run_nlp(c3.nlp, x3_cold, tag=f'{s3_tag}_cold',
+                                               max_iter=s3r_budget, tol=tol, verbose=verbose,
+                                               ipopt=cold_opts, clip_box=clip_box,
+                                               return_duals=True, solver=None)
                             m3r['wall_s'] += m3['wall_s']
                             m3r['setup_s'] += m3['setup_s']
                             m3r['iters'] += m3['iters']
@@ -2133,30 +2133,30 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
         spec1 = replace(spec, cost=replace(spec.cost, int_nodes=()),
                         phases=tuple(replace(p, int_nodes=()) for p in spec.phases))
         c1 = compile_motion(spec1)
-        x1, m1 = run_ipopt_nlp(c1.nlp, pack_initial_guess(c1, guess), tag=f'unified:{spec.name}:s1',
-                               max_iter=stage1_max_iter or max_iter, tol=max(tol, 1e-5), verbose=verbose,
-                               ipopt=ipopt, clip_box=clip_box, return_duals=True)
+        x1, m1 = run_nlp(c1.nlp, pack_initial_guess(c1, guess), tag=f'unified:{spec.name}:s1',
+                         max_iter=stage1_max_iter or max_iter, tol=max(tol, 1e-5), verbose=verbose,
+                         ipopt=ipopt, clip_box=clip_box, return_duals=True)
         sol1 = unpack_motion(c1, x1)
         _, _, max_viol_2s, _ = _audit_intervals_fast(compiled, sol1)
         if m1['ok'] and max_viol_2s <= 0.05:
             s2_opts = default_ipopt_opts(max_iter=stage2_max_iter or max_iter, tol=tol, verbose=verbose, extra=warm_opts)
             s2_solver = compiled.nlp.solver(s2_opts)
             x2_0, lx2_0, lg2_0 = _map_primal_dual(c1, x1, m1['lam_x'], m1['lam_g'], compiled, sol1)
-            x_sol, meta = run_ipopt_nlp(compiled.nlp, x2_0, tag=f'unified:{spec.name}:s2',
-                                        max_iter=stage2_max_iter or max_iter, tol=tol, verbose=verbose,
-                                        ipopt=warm_opts, clip_box=False, lam_x0=lx2_0, lam_g0=lg2_0, solver=s2_solver)
+            x_sol, meta = run_nlp(compiled.nlp, x2_0, tag=f'unified:{spec.name}:s2',
+                                  max_iter=stage2_max_iter or max_iter, tol=tol, verbose=verbose,
+                                  ipopt=warm_opts, clip_box=False, lam_x0=lx2_0, lam_g0=lg2_0, solver=s2_solver)
         else:
-            x_sol, meta = run_ipopt_nlp(compiled.nlp, pack_initial_guess(compiled, sol1), tag=f'unified:{spec.name}:s2',
-                                        max_iter=stage2_max_iter or max_iter, tol=tol, verbose=verbose,
-                                        ipopt=ipopt, clip_box=clip_box)
+            x_sol, meta = run_nlp(compiled.nlp, pack_initial_guess(compiled, sol1), tag=f'unified:{spec.name}:s2',
+                                  max_iter=stage2_max_iter or max_iter, tol=tol, verbose=verbose,
+                                  ipopt=ipopt, clip_box=clip_box)
         meta['wall_s'] = m1['wall_s'] + meta['wall_s']
         meta['setup_s'] = m1['setup_s'] + meta['setup_s']
         meta['iters'] = m1['iters'] + meta['iters']
         meta['stage1'] = {k: v for k, v in m1.items() if k not in ('lam_x', 'lam_g')}
         sol = unpack_motion(compiled, x_sol)
     else:
-        x_sol, meta = run_ipopt_nlp(compiled.nlp, pack_initial_guess(compiled, guess), tag=f'unified:{spec.name}',
-                                    max_iter=max_iter, tol=tol, verbose=verbose, ipopt=ipopt, clip_box=clip_box)
+        x_sol, meta = run_nlp(compiled.nlp, pack_initial_guess(compiled, guess), tag=f'unified:{spec.name}',
+                              max_iter=max_iter, tol=tol, verbose=verbose, ipopt=ipopt, clip_box=clip_box)
         sol = unpack_motion(compiled, x_sol)
     meta['phase_durations'] = {p['name']: p['T'] for p in sol}
     meta['telemetry'] = compiled.telemetry

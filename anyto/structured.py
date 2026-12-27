@@ -55,22 +55,35 @@ class _Problem(ct.Structure):
 
 class _Report(ct.Structure):
     _fields_ = ([(key, ct.c_double) for key in ('objective', 'mu', 'primal', 'dual', 'seconds')]
-                + [(key, ct.c_int) for key in ('iterations', 'calls', 'stages')])
+                + [(key, ct.c_int) for key in ('iterations', 'calls', 'stages')]
+                + [('complementarity', ct.c_double), ('accepted', ct.c_int), ('rejected', ct.c_int),
+                   ('explicit_qps', ct.c_int), ('corrections', ct.c_int), ('restorations', ct.c_int)])
 
 
-class StructuredSolver:
+class NativeSQP:
     def __init__(self, nlp, options, x, f, g):
         root = Path(__file__).resolve().parents[1]
         path = root / 'outputs/anyto/exp/build/libstructured_sqp.so'
         library = os.environ.get('ANYTO_OCP_LIB', path)
         try:
             self.api = ct.CDLL(str(library))
-        except OSError as exc:
+            self.solve = self.api.solve_sqp_v1
+        except (OSError, AttributeError) as exc:
             raise RuntimeError(f'Cannot load {library}. Run scripts/anyto.sh build-ocp. {exc}') from exc
-        self.api.solve_ocp.argtypes = [ct.POINTER(_Problem), ct.POINTER(_Report), ct.c_char_p]
-        self.api.solve_ocp.restype = ct.c_int
-        self.options = ''.join(f'{key[6:]} {value}\n' for key, value in options.items()
-                               if key.startswith('ipopt.') and key != 'ipopt.linear_solver').encode()
+        self.solve.argtypes = [ct.POINTER(_Problem), ct.POINTER(_Report), ct.c_char_p, ct.c_size_t, ct.c_size_t]
+        self.solve.restype = ct.c_int
+        # The compiler also uses these options for its explicit reference run.
+        # SQP-specific overrides have priority over legacy option names.
+        keys = ('max_iter', 'tol', 'print_level', 'mu_init', 'warm_start_init_point',
+                'warm_start_bound_push', 'acceptable_iter', 'acceptable_constr_viol_tol',
+                'acceptable_dual_inf_tol', 'acceptable_compl_inf_tol', 'acceptable_obj_change_tol')
+        native = {key: options['ipopt.' + key] for key in keys if 'ipopt.' + key in options}
+        for key, value in options.items():
+            if key.startswith('sqp.'):
+                if key[4:] not in (*keys, 'qp_tol', 'qp_max_iter'):
+                    raise ValueError(f'Unknown SQP option {key}')
+                native[key[4:]] = value
+        self.options = ''.join(f'{key} {value}\n' for key, value in native.items()).encode()
         self.stages = np.ascontiguousarray(getattr(nlp, 'stages', np.zeros(nlp.nx)), dtype=np.int32)
         if self.stages.shape != (nlp.nx,) or self.stages.min() < 0 or self.stages.max() > nlp.nx:
             raise ValueError('Invalid stage assignment')
@@ -87,7 +100,7 @@ class StructuredSolver:
         return self.stats_data
 
     def __call__(self, *, x0, lbx, ubx, lbg, ubg, lam_x0=None, lam_g0=None):
-        n, m = len(x0), len(lbg)
+        n, m = self.stages.size, self.fn[1].numel_out(0)
         x = np.array(x0, dtype=float, copy=True, order='C')
         lam = np.zeros(m) if lam_g0 is None else np.array(lam_g0, dtype=float, copy=True)
         z = np.zeros(n) if lam_x0 is None else np.array(lam_x0, dtype=float, copy=True)
@@ -123,15 +136,20 @@ class StructuredSolver:
 
         problem = _Problem(n, m, lengths[3], lengths[4], *(a.ctypes.data for a in arrays), evaluate)
         report = _Report()
-        status = self.api.solve_ocp(ct.byref(problem), ct.byref(report), self.options)
+        status = self.solve(ct.byref(problem), ct.byref(report), self.options, ct.sizeof(problem), ct.sizeof(report))
+        if status == -1002:
+            raise RuntimeError("SQP ABI mismatch. Rebuild with scripts/anyto.sh build-ocp.")
         if errors:
             raise errors[0]
         if status <= -10:
             raise RuntimeError(f'Native OCP solver failed with status {status}')
         names = {0: 'Solve_Succeeded', 1: 'Solved_To_Acceptable_Level', -1: 'Maximum_Iterations_Exceeded',
-                 -2: 'Restoration_Failed', -3: 'Error_In_Step_Computation'}
-        self.stats_data = dict(return_status=names.get(status, f'Exit_{status}'), iter_count=report.iterations,
+                 -2: 'SQP_Step_Rejected', -3: 'Error_In_Step_Computation'}
+        self.stats_data = dict(backend='sqp', return_status=names.get(status, f'Exit_{status}'), iter_count=report.iterations,
                                iterations=dict(mu=[report.mu], inf_pr=[report.primal], inf_du=[report.dual]),
+                               inf_du=report.dual, complementarity=report.complementarity,
+                               accepted=report.accepted, rejected=report.rejected,
+                               explicit_qps=report.explicit_qps, corrections=report.corrections, restorations=report.restorations,
                                ocp_stages=report.stages, step_calls=report.calls, step_s=report.seconds)
         return dict(x=ca.DM(x), f=report.objective, lam_x=ca.DM(z), lam_g=ca.DM(lam), g=ca.DM(values))
 
