@@ -344,9 +344,12 @@ def _add_body_dynamics(nlp: NLP, b: BodySpec, s: dict, bv: dict, inv_fn: ca.Func
             rows.append((w1 - w0 - (h / 6.0) * (s0 + 4.0 * sm + s1), 0.0, 0.0))
         return rows
 
-    hs_args = [bv['Q'][L_], bv['Qm'], bv['Q'][R_], bv['Vs'][L_], bv['Vms'], bv['Vs'][R_], bv['As'][L_], bv['Ams'], bv['As'][R_]]
-    hs_params = [w_grd[None]] + ([np.asarray(sg.axis, float)] if sg is not None else [])
-    nlp.subject_to(hs, hs_args + ([bv['W'][L_], bv['W'][R_]] if sg is not None else []) + [T_var], params=hs_params)
+    if s['flow'] is not None:
+        s['flow'].connect(nlp, b, s, bv, T_var, w_grd, sg)
+    else:
+        hs_args = [bv['Q'][L_], bv['Qm'], bv['Q'][R_], bv['Vs'][L_], bv['Vms'], bv['Vs'][R_], bv['As'][L_], bv['Ams'], bv['As'][R_]]
+        hs_params = [w_grd[None]] + ([np.asarray(sg.axis, float)] if sg is not None else [])
+        nlp.subject_to(hs, hs_args + ([bv['W'][L_], bv['W'][R_]] if sg is not None else []) + [T_var], params=hs_params)
 
     # Exact ballistic centroidal momentum conservation (Newton's 1st law + dH_com/dt = 0) in airborne zero-contact phases:
     # eliminates inter-knot Hermite-Simpson Nyquist pumping of phantom mid-air torque and lift while preserving LICQ & band sparsity.
@@ -408,8 +411,8 @@ def _add_body_dynamics(nlp: NLP, b: BodySpec, s: dict, bv: dict, inv_fn: ca.Func
                 r_int, ftrips, wk, fq = rest[0], rest[1:-2], rest[-2], rest[-1]
             else:
                 r_int, ftrips, wk, fq = None, rest[:-2], rest[-2], rest[-1]
-            qq, vq, aq = poly(*_full_state(b, sub, q0r, v0r, a0r, amr, a1r), t * wk, fq, integ, floating_base=is_free)
-            rq = inv_fn(qq, vq, aq, *(sl * quad(*ftrips[3 * i:3 * i + 3], fq) for i, sl in enumerate(sls)))
+            qq, vq, aq = s['sample'](*_full_state(b, sub, q0r, v0r, a0r, amr, a1r), t * wk, fq, integ, floating_base=is_free)
+            rq = inv_fn(qq, vq, aq, *(sl * s['force'](*ftrips[3 * i:3 * i + 3], fq) for i, sl in enumerate(sls)))
             rows = []
             if r.nj > 0:
                 uq, wq = rq[iv] / tmax, vq[iv] / wmax
@@ -540,7 +543,7 @@ def _add_contact_constraints(nlp: NLP, c: ContactSpec, cv: dict, bodies: dict[st
             def ring(q0r, v0r, a0r, amr, a1r, t, wk):
                 acc = 0.0
                 for fq in RING_NODES:
-                    qq, vq, _ = poly(*_full_state(b, sub, q0r, v0r, a0r, amr, a1r), t * wk, fq, s['integ'], floating_base=is_free_ee)
+                    qq, vq, _ = s['sample'](*_full_state(b, sub, q0r, v0r, a0r, amr, a1r), t * wk, fq, s['integ'], floating_base=is_free_ee)
                     cva, pva = kin(qq, vq)[1], pt_vel(qq, vq) if any(t_[1] for t_ in terms) else None
                     acc += sum(wt * ca.sumsqr((pva if is_p else cva)[sl_e] / sc) for wt, is_p, sl_e, sc in terms)
                 return (0.5 * cost.w_cv_int * (t * wk / s['T_c'])) * acc
@@ -665,7 +668,7 @@ _VALID_CLR_AT = ('nodes', 'mid', 'both', 'interior', 'all')
 
 def _add_clearances(nlp: NLP, p: PhaseSpec, ip: int, bodies: dict[str, BodySpec], bsym: dict, body_vars: dict, T_var, w_grd: np.ndarray,
                     cost: DimensionlessCostCfg, clr_intervals: dict[tuple[int, int], Any] | None = None,
-                    clr_slacks: dict[int, dict[str, Any]] | None = None):
+                    clr_slacks: dict[int, dict[str, Any]] | None = None, clr_nodes=(.25, .75)):
     n = p.n
     for icl, cl in enumerate(p.clearances):
         if cl.at not in _VALID_CLR_AT:
@@ -709,7 +712,7 @@ def _add_clearances(nlp: NLP, p: PhaseSpec, ip: int, bodies: dict[str, BodySpec]
                 # quarter-knots (0.25, 0.75) with strong exact-L1/L2 dimensionless elastic slacks S_clr >= 0
                 # (Froude degree 0) so warm-starts begin strictly feasible (inf_pr ~ 0, zero restoration)
                 # and drive both chord and quartic-overshoot tunneling cleanly to zero.
-                fq_pts = np.array([0.25, 0.75], dtype=float)
+                fq_pts = np.asarray(clr_nodes, dtype=float)
                 ni, n_sel = len(fq_pts), len(idx_clr)
                 fq_g = np.repeat(fq_pts, n_sel)[None]
                 wk_iv = np.tile(w_grd[None, idx_clr], (1, ni))
@@ -724,7 +727,7 @@ def _add_clearances(nlp: NLP, p: PhaseSpec, ip: int, bodies: dict[str, BodySpec]
 
                 def qchord_clr(*args, _lb=lb_int, _cfn=clr_int_fn, _nb=nb, _bn=bn, _ff=free_flags):
                     t, s_c, wk, fq = args[5 * _nb:5 * _nb + 4]
-                    qs = [poly(*_full_state(bodies[x], bsym[x]['sub'], *args[5 * i:5 * i + 5]), t * wk, fq, bsym[x]['integ'], floating_base=_ff[i])[0]
+                    qs = [bsym[x]['sample'](*_full_state(bodies[x], bsym[x]['sub'], *args[5 * i:5 * i + 5]), t * wk, fq, bsym[x]['integ'], floating_base=_ff[i])[0]
                           for i, x in enumerate(_bn)]
                     return [(_cfn(*qs) + s_c, _lb, INF)]
 
@@ -739,7 +742,7 @@ def _add_clearances(nlp: NLP, p: PhaseSpec, ip: int, bodies: dict[str, BodySpec]
 
                 def int_clr(*args, _lb=lb_int, _cfn=clr_int_fn, _nb=nb, _bn=bn, _ff=free_flags):
                     t, wk, fq = args[5 * _nb:5 * _nb + 3]
-                    qs = [poly(*_full_state(bodies[x], bsym[x]['sub'], *args[5 * i:5 * i + 5]), t * wk, fq, bsym[x]['integ'], floating_base=_ff[i])[0]
+                    qs = [bsym[x]['sample'](*_full_state(bodies[x], bsym[x]['sub'], *args[5 * i:5 * i + 5]), t * wk, fq, bsym[x]['integ'], floating_base=_ff[i])[0]
                           for i, x in enumerate(_bn)]
                     return [(_cfn(*qs), _lb, INF)]
 
@@ -1071,7 +1074,8 @@ def _add_body_costs(nlp: NLP, p: PhaseSpec, b: BodySpec, s: dict, bv: dict, is_f
         else:
             u_trip, t, wk, sm_m = None, rest[0], rest[1], rest[2]
         a0, am, a1 = (sub['Ev_op'](b.sa * x) / s['a_char_dm'] for x in (a0r, amr, a1r))
-        j_raw = jerk_sq(a0, am, a1, t * wk / s['T_c'])
+        energy = s['flow'].jerk_energy if s['flow'] else jerk_sq
+        j_raw = energy(a0, am, a1, t * wk / s['T_c'])
         c = cost.w_jerk * huber_jerk(j_raw / nv)
         c += (cost.w_da * ca.sumsqr(a1 - a0) + cost.w_am * ca.sumsqr(am - 0.5 * (a0 + a1))) / nv
         if u_trip is not None:
@@ -1123,14 +1127,20 @@ class CompiledMotion:
 
 
 def compile_motion(spec: MotionSpec, *, int_intervals: dict[tuple[int, str], np.ndarray] | None = None,
-                   clr_intervals: dict[tuple[int, int], np.ndarray] | None = None) -> CompiledMotion:
+                   clr_intervals: dict[tuple[int, int], np.ndarray] | None = None,
+                   discretization=None, nlp_factory=NLP, clr_nodes=(.25, .75)) -> CompiledMotion:
     """Compile a declarative MotionSpec into a sparse block-deduplicated CasADi NLP."""
     cost: DimensionlessCostCfg = spec.cost
     bodies = {b.name: b for b in spec.bodies}
     bsym = {b.name: _build_body_sym(b, spec) for b in spec.bodies}
+    for sym in bsym.values():
+        sym['flow'] = discretization
+        sym['sample'] = discretization.sample if discretization else poly
+        sym['batch'] = discretization.batch if discretization else eval_hermite_batch
+        sym['force'] = discretization.force if discretization else quad
     spin_by_body = {sg.body: sg for sg in spec.spin_goals}
     T_c0 = bsym[spec.bodies[0].name]['T_c']
-    nlp, ph_list, inv_dyn_fns, n_custom, n_phases = NLP(), [], [], 0, len(spec.phases)
+    nlp, ph_list, inv_dyn_fns, n_custom, n_phases = nlp_factory(), [], [], 0, len(spec.phases)
     prev_airborne = {bn: False for bn in bodies}
     ph_sup_jids = [{b.name: _contact_sup_jids(b.robot, b.name, p_.contacts) for b in spec.bodies} for p_ in spec.phases]
 
@@ -1231,7 +1241,7 @@ def compile_motion(spec: MotionSpec, *, int_intervals: dict[tuple[int, str], np.
         for c in p.contacts:
             _add_contact_constraints(nlp, c, cvars[c.name], bodies, bsym, body_vars, prev, nxt, ip, n_phases, n, body_has_imp, T_var, w_grd, cost)
         _add_clearances(nlp, p, ip, bodies, bsym, body_vars, T_var, w_grd, cost,
-                        clr_intervals=clr_intervals, clr_slacks=ph_list[-1]['clr_slacks'])
+                        clr_intervals=clr_intervals, clr_slacks=ph_list[-1]['clr_slacks'], clr_nodes=clr_nodes)
         n_custom += _add_goals(nlp, p, ip, bodies, bsym, body_vars, cost)
         for b in active:
             adj_sup = ph_sup_jids[ip][b.name] | (ph_sup_jids[ip - 1][b.name] if ip > 0 else set()) | (ph_sup_jids[ip + 1][b.name] if ip + 1 < n_phases else set())
@@ -1433,7 +1443,7 @@ def pack_initial_guess(compiled: CompiledMotion, guess: list[dict[str, Any]], *,
             r, bv, sb, ib = b.robot, d['bodies'][b.name], compiled.body_syms[b.name], item['bodies'][b.name]
             sub = sb['sub']
             is_free_g = getattr(r.tree, 'has_free_base', r.nq == r.nv + 1 and r.nv >= 6)
-            qm, vm, _ = (np.array(y) for y in poly(ib['Q'][:, :-1], ib['V'][:, :-1], ib['A'][:, :-1], ib['Am'], ib['A'][:, 1:], h, 0.5, sb['integ'].map(n), floating_base=is_free_g))
+            qm, vm, _ = (np.array(y) for y in sb['sample'](ib['Q'][:, :-1], ib['V'][:, :-1], ib['A'][:, :-1], ib['Am'], ib['A'][:, 1:], h, 0.5, sb['integ'].map(n), floating_base=is_free_g))
             x0[bv['Qm']], x0[bv['Vms']] = qm[sub['q_keep']], vm[sub['v_keep']] / b.sv
             if r.nj > 0:
                 inv_fn, f_names = compiled.inv_dyn_fns[ip][b.name]
@@ -1473,7 +1483,7 @@ def _init_clr_slacks(compiled: CompiledMotion, x: np.ndarray) -> None:
                 V = E(sub['Ev'], x[bv['Vs']] * b.sv)
                 A = E(sub['Ev'], x[bv['As']] * b.sa)
                 Am = E(sub['Ev'], x[bv['Ams']] * b.sa)
-                Q_e, _, _ = eval_hermite_batch(
+                Q_e, _, _ = compiled.body_syms[bn]['batch'](
                     Q[:, iv_rep].T, V[:, iv_rep].T, A[:, iv_rep].T,
                     Am[:, iv_rep].T, A[:, iv_rep + 1].T, h_rep, f_rep, floating_base=is_free
                 )
@@ -1552,7 +1562,7 @@ def preflight_check(compiled: CompiledMotion, guess: list[dict[str, Any]], *, ve
 
 def _audit_intervals_fast(compiled: CompiledMotion, sol: list[dict[str, Any]], *,
                           tau_pad: float = 0.012, env_pad: float = 0.012, vel_pad: float = 0.008,
-                          res_tol_mg: float = 0.04) -> tuple[dict[tuple[int, str], np.ndarray], dict[tuple[int, int], tuple[np.ndarray, np.ndarray | None]], float, float]:
+                          res_tol_mg: float = 0.04, check_ground: bool = False) -> tuple[dict[tuple[int, str], np.ndarray], dict[tuple[int, int], tuple[np.ndarray, np.ndarray | None]], float, float]:
     """Sub-millisecond 7-pt/interval batched audit finding intervals violating interior envelope, residual, or clearance."""
     spec, cost = compiled.spec, compiled.spec.cost
     f_eval = np.array([1.0 / 8.0, 2.0 / 8.0, 3.0 / 8.0, 4.0 / 8.0, 5.0 / 8.0, 6.0 / 8.0, 7.0 / 8.0])
@@ -1583,7 +1593,7 @@ def _audit_intervals_fast(compiled: CompiledMotion, sol: list[dict[str, Any]], *
             sub = sb['sub']
             ib = ph_sol['bodies'][b.name]
             is_free = getattr(r.tree, 'has_free_base', r.nq == r.nv + 1 and r.nv >= 6)
-            Q_e, V_e, A_e = eval_hermite_batch(
+            Q_e, V_e, A_e = sb['batch'](
                 ib['Q'][:, iv_idx].T, ib['V'][:, iv_idx].T, ib['A'][:, iv_idx].T,
                 ib['Am'][:, iv_idx].T, ib['A'][:, iv_idx + 1].T, h_rep, f_rep, floating_base=is_free
             )
@@ -1600,7 +1610,7 @@ def _audit_intervals_fast(compiled: CompiledMotion, sol: list[dict[str, Any]], *
                 fm = Fm[:, iv_idx].T / sl
                 f1 = F0[:, iv_idx + 1].T / sl
                 ff = f_rep[:, None]
-                fq = (1.0 - ff) * (1.0 - 2.0 * ff) * f0 + 4.0 * ff * (1.0 - ff) * fm + ff * (2.0 * ff - 1.0) * f1
+                fq = sb['force'](f0, fm, f1, ff)
                 f_arrs.append(fq * sl)
 
             rq = jit_batch(inv_fn)(Q_e, V_e, A_e, *f_arrs)  # (n*nf_e, nv)
@@ -1627,7 +1637,7 @@ def _audit_intervals_fast(compiled: CompiledMotion, sol: list[dict[str, Any]], *
                 violated[(ip, b.name)] = np.where(bad)[0]
 
         for icl, cl in enumerate(p.clearances):
-            if cl.at not in ('mid', 'both', 'interior', 'all'):
+            if not check_ground and cl.at not in ('mid', 'both', 'interior', 'all'):
                 continue
             bn = cl.bodies if cl.bodies else ((next(iter(bodies_map)),) if len(bodies_map) == 1 else ())
             if not bn or any(x not in q_cache for x in bn):
@@ -1696,7 +1706,7 @@ def _map_primal_dual(c1: CompiledMotion, x1: np.ndarray, lam_x1: np.ndarray, lam
             sub = sb['sub']
             ib = ph_sol['bodies'][b.name]
             is_free = getattr(r.tree, 'has_free_base', r.nq == r.nv + 1 and r.nv >= 6)
-            Q_e, V_e, A_e = eval_hermite_batch(
+            Q_e, V_e, A_e = sb['batch'](
                 ib['Q'][:, iv_rep].T, ib['V'][:, iv_rep].T, ib['A'][:, iv_rep].T,
                 ib['Am'][:, iv_rep].T, ib['A'][:, iv_rep + 1].T, h_rep, f_rep, floating_base=is_free
             )
@@ -1709,7 +1719,7 @@ def _map_primal_dual(c1: CompiledMotion, x1: np.ndarray, lam_x1: np.ndarray, lam
                 sl = d2['contacts'][cn]['sl']
                 f0, fm, f1 = F0[:, iv_rep].T / sl, Fm[:, iv_rep].T / sl, F0[:, iv_rep + 1].T / sl
                 ff = f_rep[:, None]
-                fq = (1.0 - ff) * (1.0 - 2.0 * ff) * f0 + 4.0 * ff * (1.0 - ff) * fm + ff * (2.0 * ff - 1.0) * f1
+                fq = sb['force'](f0, fm, f1, ff)
                 f_arrs.append(fq * sl)
             rq = jit_batch(inv_fn)(Q_e, V_e, A_e, *f_arrs)
             br_idx = list(range(*sub['base_rows'].indices(r.nv))) if isinstance(sub['base_rows'], slice) else list(sub['base_rows'])
@@ -1742,8 +1752,9 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                  verbose: bool = True, ipopt: dict | None = None, clip_box: bool = False,
                  two_stage: bool = False, adaptive_int: bool = True,
                  stage1_max_iter: int | None = None, stage2_max_iter: int | None = None,
-                 preflight: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                 preflight: bool = True, recompile=None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Solve a compiled motion with optional two-stage warm starts or adaptive interior refinement."""
+    recompile = compile_motion if recompile is None else recompile
     warns = preflight_check(compiled, guess, verbose=verbose) if preflight else []
     spec = compiled.spec
     has_int = any((spec.cost.int_nodes if p.int_nodes is None else p.int_nodes) for p in spec.phases)
@@ -1761,7 +1772,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
     if use_adaptive:
         spec1 = replace(spec, cost=replace(spec.cost, int_nodes=()),
                         phases=tuple(replace(p, int_nodes=()) for p in spec.phases))
-        c1 = compile_motion(spec1)
+        c1 = recompile(spec1)
         default_s1 = 600 if c1.nlp.nx >= 12000 else 200
         s1_cap = stage1_max_iter if stage1_max_iter is not None else min(max_iter, default_s1)
         x1, m1 = run_nlp(c1.nlp, pack_initial_guess(c1, guess), tag=f'unified:{spec.name}:s1',
@@ -1816,7 +1827,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                 # converged sol1 (S_clr initialized -> inf_pr ~ 0 at iter 0) with fresh duals so the solver slides
                 # smoothly out of tunneling homotopies without restoration traps.
                 s1_clr = {k: (np.unique(ivs), None if comps is None else np.unique(comps)) for k, (ivs, comps) in clr_viol.items()}
-                c1c = compile_motion(spec, int_intervals={}, clr_intervals=s1_clr)
+                c1c = recompile(spec, int_intervals={}, clr_intervals=s1_clr)
                 x1c_0, _, _ = _map_primal_dual(c1, x1, m1['lam_x'], m1['lam_g'], c1c, sol1)
                 x1c, m1c = run_nlp(c1c.nlp, x1c_0, tag=f'unified:{spec.name}:s1_clr',
                                    max_iter=min(stage1_max_iter or max_iter, 700), tol=max(tol, 1e-5),
@@ -1863,7 +1874,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                     m_iv = np.unique(np.concatenate([p_iv, ivs]))
                     m_c = None if (p_c is None or comps is None) else np.unique(np.concatenate([p_c, comps]))
                     active_clr[(ip_v, icl_v)] = (m_iv, m_c)
-                c2 = compile_motion(spec, int_intervals=active_iv, clr_intervals=active_clr)
+                c2 = recompile(spec, int_intervals=active_iv, clr_intervals=active_clr)
                 # Only initialize Stage 2 from Stage 1 when Stage 1 genuinely converged without extreme
                 # interior cheating (max_viol <= 0.65); an unconverged or wildly ringing Stage 1 iterate
                 # poisons Stage 2 into a high-jerk ringing basin, so start clean from the initial guess.
@@ -1984,7 +1995,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                         m_iv = np.unique(np.concatenate([p_iv, n_iv]))
                         m_c = None if (p_c is None or n_c is None) else np.unique(np.concatenate([p_c, n_c]))
                         active_clr[k] = (m_iv, m_c)
-                    c3 = compile_motion(spec, int_intervals=active_iv, clr_intervals=active_clr)
+                    c3 = recompile(spec, int_intervals=active_iv, clr_intervals=active_clr)
                     s3_total = max(1, (stage2_max_iter or max_iter) - (m1['iters'] - s1_retry_iters) - m2['iters'] - extra_iters)
                     if s3_total < 20:
                         break
@@ -2048,7 +2059,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                             # (omitting interior RNEA rows so the solver escapes deep inter-knot tunneling fast),
                             # then warm-start full c3 (interior dynamics + active clearances) from that basin.
                             s3_s1_cap = max(stage1_max_iter or max_iter, 800)
-                            c3_s1 = compile_motion(spec, int_intervals={}, clr_intervals=active_clr)
+                            c3_s1 = recompile(spec, int_intervals={}, clr_intervals=active_clr)
                             if max_clr_viol_v > 0.04:
                                 x3_s1_0 = pack_initial_guess(c3_s1, guess)
                                 cold_opts = dict(ipopt or {})
@@ -2069,7 +2080,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
                                         n_ph = spec.phases[k[0]].n
                                         prev_iv = active_iv.get(k, np.zeros(0, int))
                                         active_iv[k] = np.unique(np.concatenate([prev_iv, np.clip(np.concatenate([ivs - 1, ivs, ivs + 1]), 0, n_ph - 1)]))
-                                    c3_tgt = compile_motion(spec, int_intervals=active_iv, clr_intervals=active_clr)
+                                    c3_tgt = recompile(spec, int_intervals=active_iv, clr_intervals=active_clr)
                                 use_w31 = bool(max_viol_31 <= 0.35)
                                 if use_w31:
                                     mu_31, push_31 = ((1e-6, 1e-6) if max_viol_31 <= 0.02 else ((1e-4, 1e-4) if max_viol_31 <= 0.15 else (1e-2, 1e-2)))
@@ -2132,7 +2143,7 @@ def solve_motion(compiled: CompiledMotion, guess: list[dict[str, Any]], *, max_i
     elif two_stage and has_int:
         spec1 = replace(spec, cost=replace(spec.cost, int_nodes=()),
                         phases=tuple(replace(p, int_nodes=()) for p in spec.phases))
-        c1 = compile_motion(spec1)
+        c1 = recompile(spec1)
         x1, m1 = run_nlp(c1.nlp, pack_initial_guess(c1, guess), tag=f'unified:{spec.name}:s1',
                          max_iter=stage1_max_iter or max_iter, tol=max(tol, 1e-5), verbose=verbose,
                          ipopt=ipopt, clip_box=clip_box, return_duals=True)

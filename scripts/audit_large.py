@@ -19,7 +19,7 @@ from scripts.compare_anyto import evaluate
 from scripts.large_report import MODES, selected_stage
 
 
-def replay(pb, directory, result, settings=None):
+def replay(pb, directory, result, settings=None, *, build_motion=None):
     """Recover the exact promoted intervals, impact variables and slack layout.
 
     Only archived primal vectors are used. Stop at the stage retained by
@@ -39,7 +39,7 @@ def replay(pb, directory, result, settings=None):
     selected = None
 
     def build(*args, **kw):
-        motion = compile_motion(*args, **kw)
+        motion = (build_motion or compile_motion)(*args, **kw)
         lookup[id(motion.nlp)] = motion
         return motion
 
@@ -67,10 +67,29 @@ def replay(pb, directory, result, settings=None):
                        lam_x=np.zeros_like(x), lam_g=np.zeros(n_g),
                        ok=step['status'] in ('Solve_Succeeded', 'Solved_To_Acceptable_Level'))
 
-    with patch.object(compiler, 'compile_motion', build), patch.object(compiler, 'run_nlp', read), \
+    with patch.object(compiler, 'compile_motion', compile_motion if build_motion else build), \
+            patch.object(compiler, 'run_nlp', read), \
             patch.object(NLP, 'solver', return_value=None):
         try:
-            solve(pb, initial_guess(pb), task_id=result['task'].split('/')[1], verbose=False)
+            name = result['task'].split('/')[1]
+            if build_motion is None:
+                solve(pb, initial_guess(pb), task_id=name, verbose=False)
+            else:
+                from anyflip.to.unified import problem_to_motion_spec, convert_initial_guess
+                spec = problem_to_motion_spec(pb, task_id=name)
+                if result.get('path_grid'):
+                    from anyto_shooting.continuation import path_model
+                    model = path_model(spec, result['path_grid'])
+                    with np.load(directory / f'stage{index}.npz') as archive:
+                        selected = model, archive['x']
+                    raise ReachedStage
+                if result.get('direct'):
+                    from dataclasses import replace
+                    spec = replace(spec, cost=replace(spec.cost, res_box=.08))
+                model = build(spec)
+                guess = convert_initial_guess(pb, initial_guess(pb))
+                compiler.solve_motion(model, guess, recompile=build, max_iter=5000,
+                                      adaptive_int=not result.get('direct'), verbose=False)
         except ReachedStage:
             pass
     if selected is None:

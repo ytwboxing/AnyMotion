@@ -71,6 +71,11 @@ def eval_hermite_batch(q0: np.ndarray, v0: np.ndarray, a0: np.ndarray, am: np.nd
     v = v0 + a0 * s + 0.5 * c1 * s2 + (c2 / 3.0) * s3
     a = a0 + c1 * s + c2 * s2
     dq = v0 * s + 0.5 * a0 * s2 + (c1 / 6.0) * s3 + (c2 / 12.0) * (s2 * s2)
+    return integrate_batch(q0, dq, v0, v, s2, floating_base), v, a
+
+
+def integrate_batch(q0, dq, v0, v, s2, floating_base):
+    """Apply a batch of tangent increments with the SO(3) commutator correction."""
     is_free = (q0.shape[1] == v0.shape[1] + 1 and v0.shape[1] >= 6) if floating_base is None else bool(floating_base)
     if is_free:
         dq[:, 3:6] += (s2 / 12.0) * np.cross(v0[:, 3:6], v[:, 3:6])
@@ -91,8 +96,8 @@ def eval_hermite_batch(q0: np.ndarray, v0: np.ndarray, a0: np.ndarray, am: np.nd
         q[:, 6] = aw * bw - ax * bx - ay * by - az * bz
         if q0.shape[1] > 7:
             q[:, 7:] = q0[:, 7:] + dq[:, 6:]
-        return q, v, a
-    return q0 + dq, v, a
+        return q
+    return q0 + dq
 
 
 def quat_err(qe, q):

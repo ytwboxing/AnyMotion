@@ -56,9 +56,11 @@ def solve(pb: Problem, guess, max_iter=5000, tol=1e-6, verbose=True, ipopt=None,
     return solve_unified(pb, guess, task_id=task_id, max_iter=max_iter, tol=tol, verbose=verbose, ipopt=ipopt)
 
 
-def export(pb: Problem, res, fps=50):
-    """Sample at fps with the 4th-order Hermite-Simpson + SO(3) Magnus interpolant (one vectorized batch) and
-    recover feed-forward torques with a JIT-compiled batched RNEA."""
+def export(pb: Problem, res, fps=50, *, sample=eval_hermite_batch, force=eval_quad):
+    """Sample states and contact forces, then recover feed-forward torques by RNEA.
+
+    The defaults use Hermite-Simpson states and quadratic contact forces.
+    """
     r, ph = pb.robot, res['phases']
     has_fl = any(not p.contact for p in pb.phases)
     t0 = np.r_[0.0, np.cumsum([d['T'] for d in ph])]
@@ -78,12 +80,12 @@ def export(pb: Problem, res, fps=50):
         h = w[k] * T
         f = np.clip(tau - edges[k], 0.0, h) / h
         for key, arr in (('q0', d['Q'][:, k]), ('v0', d['V'][:, k]), ('a0', d['A'][:, k]), ('am', d['Am'][:, k]),
-                         ('a1', d['A'][:, k + 1]), ('L', eval_quad(d['L'], d['Lm'], k, f))):
+                         ('a1', d['A'][:, k + 1]), ('L', force(d['L'], d['Lm'], k, f))):
             cols[key].append(arr.T)
         cols['t'].append(tg); cols['h'].append(h); cols['f'].append(f); cols['pi'].append(np.full(len(tg), pi))
         cols['con'].append(np.tile([e in p.contact for e in range(len(r.ee))], (len(tg), 1)))
     c = {key: np.concatenate(v) for key, v in cols.items()}
-    Q, V, A = eval_hermite_batch(c['q0'], c['v0'], c['a0'], c['am'], c['a1'], c['h'], c['f'])
+    Q, V, A = sample(c['q0'], c['v0'], c['a0'], c['am'], c['a1'], c['h'], c['f'])
     TAU = jit_batch(r.symbolic()['inv_dyn'])(Q, V, A, c['L'])[:, r.iv]
     quat = Q[:, [6, 3, 4, 5]]
     flip = np.cumprod(np.r_[1.0, np.where(np.sum(quat[1:] * quat[:-1], axis=1) < 0, -1.0, 1.0)])   # continuous sign branch

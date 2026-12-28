@@ -138,8 +138,8 @@ run_ipopt_nlp = run_nlp
 
 def sample_coupled_250hz(sol: list[dict], body_specs: list[tuple], dt: float = 1.0 / 250.0, *,
                          n_cycles: int = 1, cycle_shift: np.ndarray | None = None,
-                         force_specs: list[tuple] | None = None, on_sample=None) -> dict:
-    """Vectorized dense sampler: per-phase batched 4th-order Hermite-Simpson + SO(3) Magnus states and quadratic forces."""
+                         force_specs: list[tuple] | None = None, on_sample=None, sample=eval_hermite_batch) -> dict:
+    """Sample phases in batches with Hermite-Simpson state interpolation by default."""
     T_cyc = sum(p['T'] for p in sol)
     cyc_edges = np.concatenate(([0.0], np.cumsum([p['T'] for p in sol])))
     T_total = n_cycles * T_cyc
@@ -169,9 +169,9 @@ def sample_coupled_250hz(sol: list[dict], body_specs: list[tuple], dt: float = 1
         frac = np.clip((t_loc - k * h) / h, 0.0, 1.0)
         K[m], FR[m], H[m] = k, frac, h
         for sfx, tree, qk, vk, ak, amk, do_shift in body_specs:
-            q, v, a = eval_hermite_batch(item[qk][:, k].T, item[vk][:, k].T, item[ak][:, k].T, item[amk][:, k].T,
-                                         item[ak][:, k + 1].T, np.full(len(m), h), frac,
-                                         floating_base=getattr(tree, 'has_free_base', None))
+            q, v, a = sample(item[qk][:, k].T, item[vk][:, k].T, item[ak][:, k].T, item[amk][:, k].T,
+                             item[ak][:, k + 1].T, np.full(len(m), h), frac,
+                             floating_base=getattr(tree, 'has_free_base', None))
             if do_shift:
                 q[:, :3] += cyc[m, None] * shift_vec
             out[f'Q{sfx}'][m], out[f'V{sfx}'][m], out[f'A{sfx}'][m] = q, v, a
@@ -191,11 +191,12 @@ def sample_coupled_250hz(sol: list[dict], body_specs: list[tuple], dt: float = 1
     return out
 
 
-def sample_multiphase_250hz(r: Robot, sol: list[dict], dt: float = 1.0 / 250.0, *, force_channels=None, assign_force_fn=None) -> dict:
+def sample_multiphase_250hz(r: Robot, sol: list[dict], dt: float = 1.0 / 250.0, *, force_channels=None, assign_force_fn=None,
+                              sample=eval_hermite_batch, force=eval_quad) -> dict:
     def _on(out, gi, cyc, ip, p, k, frac, h, tg):
         if p['L'].shape[0] > 0 and assign_force_fn is not None:
-            assign_force_fn(out, gi, p['mode'], eval_quad(p['L'], p['Lm'], k, frac))
+            assign_force_fn(out, gi, p['mode'], force(p['L'], p['Lm'], k, frac))
     out = sample_coupled_250hz(sol, [('', r.tree, 'Q', 'V', 'A', 'Am', False)], dt=dt,
-                               force_specs=[(k, '__none__', '__none__', dim) for k, dim in (force_channels or {}).items()], on_sample=_on)
+                               force_specs=[(k, '__none__', '__none__', dim) for k, dim in (force_channels or {}).items()], on_sample=_on, sample=sample)
     out['impacts'] = {p['name']: p['P_imp'] for p in sol if p['P_imp'] is not None}
     return out

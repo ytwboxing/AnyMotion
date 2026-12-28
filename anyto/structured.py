@@ -61,8 +61,9 @@ class _Report(ct.Structure):
 
 
 class NativeSQP:
-    def __init__(self, nlp, options, x, f, g, grad, jac, *, admm=False):
+    def __init__(self, nlp, options, x, f, g, grad, jac, *, admm=False, derivatives=None):
         self.admm = admm
+        self.derivatives = derivatives
         self.cppad_blocks = nlp.cppad_blocks
         root = Path(__file__).resolve().parents[1]
         path = root / 'outputs/anyto/exp/build/libstructured_sqp.so'
@@ -85,7 +86,7 @@ class NativeSQP:
         for key, value in options.items():
             if key.startswith('sqp.'):
                 if key[4:] not in (*keys, 'qp_tol', 'qp_max_iter', 'proactive_repair', 'compact', 'reuse_factors',
-                                   'constr_mult_init_max', 'polish'):
+                                   'constr_mult_init_max', 'polish', 'predict_shift'):
                     raise ValueError(f'Unknown SQP option {key}')
                 native[key[4:]] = value
         self.options = ''.join(f'{key} {value}\n' for key, value in native.items()).encode()
@@ -126,6 +127,11 @@ class NativeSQP:
             try:
                 if not lengths[kind]:
                     return 1
+                out = np.ctypeslib.as_array(output, shape=(lengths[kind],))
+                if self.derivatives is not None and kind >= 2:
+                    dual = np.ctypeslib.as_array(multipliers, shape=(m,)) if kind == 4 and m else None
+                    self.derivatives(kind, np.ctypeslib.as_array(point, shape=(n,)), scale, dual, out)
+                    return int(np.isfinite(out).all())
                 buf, run = self.buffers[kind]
                 buf.set_arg(0, memoryview(np.ctypeslib.as_array(point, shape=(n,))))
                 if kind == 4:
@@ -133,7 +139,6 @@ class NativeSQP:
                     buf.set_arg(2, memoryview(factor))
                     if m:
                         buf.set_arg(3, memoryview(np.ctypeslib.as_array(multipliers, shape=(m,))))
-                out = np.ctypeslib.as_array(output, shape=(lengths[kind],))
                 buf.set_res(0, memoryview(out))
                 run()
                 return int(np.isfinite(out).all())

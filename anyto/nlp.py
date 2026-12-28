@@ -427,6 +427,8 @@ class NLP:
         self.ubg = np.concatenate(ubg) if ubg else np.zeros(0)
         self.block_g_slices = g_slices
         backend = backend or _env("SOLVER", "sqp")
+        if callable(backend):
+            return backend(opts, x, f_val, g, gf_mx, jg_mx)
         if backend in ("sqp", "hpipm", "admm"):
             from .structured import NativeSQP
             return NativeSQP(self, opts, x, f_val, g, gf_mx, jg_mx, admm=backend == "admm")

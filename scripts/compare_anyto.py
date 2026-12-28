@@ -11,13 +11,13 @@ from anyto.collocation import default_ipopt_opts, sample_multiphase_250hz
 from anyto.unified import compile_motion, pack_initial_guess, unpack_motion
 
 
-def problem(task):
+def problem(task, *, build=compile_motion):
     from anytask.apparatus import to_unified_guess
     from anytask.registry import load_task_module
 
     module = load_task_module(task)
     pb = module.make_problem()
-    compiled = compile_motion(module.build_motion_spec(pb))
+    compiled = build(module.build_motion_spec(pb))
     raw = module.initial_guess(pb)
     if task == 'tosscatch':
         guess = module._to_unified_guess(pb, raw)
@@ -48,7 +48,7 @@ def evaluate(nlp, x):
     return objective, worst
 
 
-def audit_webster(pb, sol, folder):
+def audit_webster(pb, sol, folder, **sampling):
     from anytask.apparatus.builder import from_unified_sol
     from anytask.tasks.parkour import webster
 
@@ -60,24 +60,24 @@ def audit_webster(pb, sol, folder):
         out[forces[mode]][gi] = values
 
     traj = sample_multiphase_250hz(pb.robot, phases, force_channels={'F_lf': 9, 'F_both': 18, 'F_hero': 21},
-                                  assign_force_fn=assign)
+                                  assign_force_fn=assign, **sampling)
     scene = pb.arena.build_mujoco_scene(pb.robot.mjcf_path, folder / 'webster.xml')
     audit, _ = webster.audit_trajectory(pb, traj, scene)
     return audit
 
 
-def check(task, pb, compiled, x, folder):
+def check(task, pb, compiled, x, folder, **sampling):
     objective, violation = evaluate(compiled.nlp, x)
     info = dict(objective=objective, max_violation=violation)
     if task == 'webster':
-        info['audit'] = audit_webster(pb, unpack_motion(compiled, x), folder)
+        info['audit'] = audit_webster(pb, unpack_motion(compiled, x), folder, **sampling)
         # Keep the raw audit. Even a nanosecond beyond a phase duration
         # bound can change the contact mode at a 250 Hz sample.
         nlp = compiled.nlp
         projected = np.clip(x, np.concatenate(nlp.lbx), np.concatenate(nlp.ubx))
         if not np.array_equal(projected, x):
             info['projection_max'] = float(np.max(np.abs(projected - x)))
-            info['projected_audit'] = audit_webster(pb, unpack_motion(compiled, projected), folder)
+            info['projected_audit'] = audit_webster(pb, unpack_motion(compiled, projected), folder, **sampling)
     return info
 
 
